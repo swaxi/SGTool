@@ -2280,28 +2280,40 @@ class SGToolDockWidget(QDockWidget):
         return gb
 
     # ------------------------------------------------------------------
-    # Group: Clip to Window
+    # Group: Clip Current Layer
     # ------------------------------------------------------------------
     def _group_clip_to_window(self):
-        gb = _group_box(_tr("Clip to Window"))
+        gb = _group_box(_tr("Clip Current Layer"))
         g = QGridLayout(gb)
         g.setSpacing(4)
-        self.pushButton_clip_to_window = QPushButton(_tr("Clip to Window"))
+        self.label_clip_layer_polygon = QLabel(_tr("Clip polygon"))
+        self.label_clip_layer_polygon.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.mMapLayerComboBox_clip_layer_polygon = QgsMapLayerComboBox()
+        self.mMapLayerComboBox_clip_layer_polygon.setToolTip(
+            _tr("Polygon layer to clip the selected grid to. If some of its "
+                "polygons are selected, only those are used.\n"
+                "Current map window (the default) clips to the area the map shows.")
+        )
+        self.pushButton_clip_to_window = QPushButton(_tr("Clip Layer"))
         self.pushButton_clip_to_window.setStyleSheet("font-weight: bold;")
         self.pushButton_clip_to_window.setToolTip(
-            _tr("Clip the selected grid to the area currently shown in the map window.\n"
+            _tr("Clip the selected grid to the polygon, or to the area currently shown "
+                "in the map window.\n"
                 "The result is saved beside the original as <name>_clip.tif (or _clip_01, "
                 "_clip_02 ... if that name is already used) and loaded into the project.")
         )
-        g.addWidget(self.pushButton_clip_to_window, 0, 0)
-        g.setRowStretch(1, 1)
+        g.addWidget(self.label_clip_layer_polygon, 0, 0)
+        g.addWidget(self.mMapLayerComboBox_clip_layer_polygon, 0, 1)
+        g.addWidget(self.pushButton_clip_to_window, 1, 1)
+        g.setColumnStretch(1, 1)
+        g.setRowStretch(2, 1)
         return gb
 
     # ------------------------------------------------------------------
-    # Group: Clip All Layers
+    # Group: Clip all Layers in Project
     # ------------------------------------------------------------------
     def _group_clip_all_layers(self):
-        gb = _group_box(_tr("Clip All Layers"))
+        gb = _group_box(_tr("Clip all Layers in Project"))
         g = QGridLayout(gb)
         g.setSpacing(4)
         self.label_clip_polygon = QLabel(_tr("Clip polygon"))
@@ -2319,7 +2331,9 @@ class SGToolDockWidget(QDockWidget):
                 "Each clipped layer is saved there as <name>_clip (GeoPackage or GeoTIFF) "
                 "with a .qml file holding its style, and a copy of the project "
                 "(.qgz) with the same groups and order, using the clipped layers, is saved "
-                "beside them.")
+                "beside them.\n"
+                "If the project has not been saved yet, it is first saved as a temporary "
+                "project, and that is the one clipped.")
         )
         g.addWidget(self.label_clip_polygon, 0, 0)
         g.addWidget(self.mMapLayerComboBox_clip_polygon, 0, 1)

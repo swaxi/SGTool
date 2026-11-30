@@ -174,7 +174,7 @@ from .calcs.layer_shim import LayerShim
 from .calcs.mrvbf import mrvbf as calc_mrvbf
 from .calcs import line_data, rgb_lut
 from .calcs.mba_suggest import describe as describe_mba_suggestion, suggest_mba_parameters
-from .sgt_clip_project import ClipJob
+from .sgt_clip_project import ClipJob, _Outside as ClipOutside
 from .calcs.saga_mba_gridding import mba_gridding
 
 
@@ -4709,9 +4709,82 @@ class SGTool:
         return 0
 
     def procClipToWindow(self):
-        """Clip the grid selected in the Utils tab to the current map window and
-        load the result as <name>_clip (saved beside the source grid)."""
-        self._clip_grid_to_window(self.dlg.mMapLayerComboBox_selectGrid_Conv_2.currentText())
+        """Clip the grid selected in the Utils tab to the chosen polygon layer, or to
+        the current map window, and load the result as <name>_clip (saved beside the
+        source grid)."""
+        name = self.dlg.mMapLayerComboBox_selectGrid_Conv_2.currentText()
+        combo = self.dlg.mMapLayerComboBox_clip_layer_polygon
+        polygon = combo.currentLayer()
+        if polygon is None:
+            if combo.currentText() == self.tr(self.CLIP_TO_WINDOW):
+                self._clip_grid_to_window(name)
+            else:
+                self._notify("There is no polygon layer to clip to: load one first",
+                             Qgis.MessageLevel.Warning, 8)
+            return
+        self._clip_grid_to_polygon(name, polygon)
+
+    def _clip_output_name(self, name, src_path):
+        """(layer name, .tif path) for a clip of `name`, beside its source, never
+        overwriting an earlier clip: _clip, then _clip_01, _clip_02 ..."""
+        n = 0
+        while True:
+            tag = "_clip" if n == 0 else f"_clip_{n:02d}"
+            out_name = name + tag
+            out_path = os.path.splitext(
+                self.insert_text_before_extension(src_path, tag)
+            )[0] + ".tif"
+            if not os.path.exists(out_path) and not QgsProject.instance().mapLayersByName(out_name):
+                return out_name, out_path
+            n += 1
+
+    def _clip_grid_to_polygon(self, name, polygon):
+        """Clip the named grid to the polygon layer (its selected polygons, if any),
+        save it beside the source as <name>_clip.tif (or _clip_01 ...) and load it.
+        Returns the new layer, or None (after telling the user why)."""
+        layers = QgsProject.instance().mapLayersByName(name) if name else []
+        if not layers or not isinstance(layers[0], QgsRasterLayer) or not layers[0].isValid():
+            self._notify("Select a raster layer to clip first", Qgis.MessageLevel.Warning, 8)
+            return None
+        layer = layers[0]
+        src_path = layer.source().split("|")[0]
+        if not os.path.isfile(src_path):
+            self._notify(f"{name} is not a file on disk, so it can't be clipped", Qgis.MessageLevel.Warning, 8)
+            return None
+        out_name, out_path = self._clip_output_name(name, src_path)
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            job = ClipJob(QgsProject.instance(), polygon, os.path.dirname(out_path))
+            job._prepare_mask()
+            job._clip_raster(layer, out_path)
+            if not os.path.exists(out_path):
+                raise RuntimeError("GDAL could not write the clipped grid")
+        except ClipOutside:
+            self._notify(f"{polygon.name()} does not overlap this grid", Qgis.MessageLevel.Warning, 8)
+            return None
+        except Exception as e:
+            self._notify(f"Clip failed: {e}", Qgis.MessageLevel.Critical, 12)
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        params = {"polygon": polygon.name()}
+        if polygon.selectedFeatureCount() > 0:
+            params["selected polygons"] = str(polygon.selectedFeatureCount())
+        self.write_metadata(out_path, "Clip to polygon", params, source=src_path)
+        new_layer = QgsRasterLayer(out_path, out_name)
+        if not new_layer.isValid():
+            self._notify("The clipped grid could not be loaded", Qgis.MessageLevel.Warning, 8)
+            return None
+        self._add_output_layer(new_layer)
+        try:  # keep the source layer's look
+            new_layer.setRenderer(layer.renderer().clone())
+            new_layer.triggerRepaint()
+        except Exception:
+            logging.getLogger(__name__).debug("Ignored: renderer copy", exc_info=True)
+        self._notify(f"Clipped {name} to {polygon.name()}: {out_path}", Qgis.MessageLevel.Success, 10)
+        return new_layer
 
     def _clip_grid_to_window(self, name):
         """Clip the named grid to the current map window, save it beside the
@@ -4752,17 +4825,7 @@ class SGTool:
             self._notify("The map window does not overlap this grid", Qgis.MessageLevel.Warning, 8)
             return None
 
-        # never overwrite an earlier clip: _clip, then _clip_01, _clip_02 ...
-        n = 0
-        while True:
-            tag = "_clip" if n == 0 else f"_clip_{n:02d}"
-            out_name = name + tag
-            out_path = os.path.splitext(
-                self.insert_text_before_extension(src_path, tag)
-            )[0] + ".tif"
-            if not os.path.exists(out_path) and not QgsProject.instance().mapLayersByName(out_name):
-                break
-            n += 1
+        out_name, out_path = self._clip_output_name(name, src_path)
 
         try:
             out = gdal.Translate(
@@ -4835,6 +4898,22 @@ class SGTool:
         if not folder:
             return
 
+        # a project that has never been saved: save it first as a temporary project,
+        # and clip that one (the session is left unsaved, as it was)
+        temp_project = None
+        if not project.fileName():
+            temp_project = os.path.join(tempfile.mkdtemp(prefix="sgtool_clip_"), "clipped_layers.qgz")
+            if not project.write(temp_project):
+                self.iface.messageBar().pushMessage(
+                    "SGTool", self.tr("Could not save a temporary project to clip: %s")
+                    % project.error(), level=Qgis.MessageLevel.Critical, duration=15,
+                )
+                return
+            QgsMessageLog.logMessage(
+                f"Unsaved project: saved a temporary copy to clip, {temp_project}",
+                "SGTool", Qgis.MessageLevel.Info,
+            )
+
         progress = QProgressDialog(self.tr("Clipping layers..."), self.tr("Cancel"), 0, 100, self.dlg)
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
@@ -4859,6 +4938,9 @@ class SGTool:
         finally:
             QApplication.restoreOverrideCursor()
             progress.close()
+            if temp_project:
+                project.setFileName("")
+                project.setDirty(True)
 
         for name, message in job.errors:
             QgsMessageLog.logMessage(f"{name}: {message}", "SGTool", Qgis.MessageLevel.Warning)
@@ -7509,15 +7591,13 @@ class SGTool:
                 QgsMapLayerProxyModel.Filter.PointLayer
             )
 
-            self.dlg.mMapLayerComboBox_clip_polygon.setFilters(
-                QgsMapLayerProxyModel.Filter.PolygonLayer
-            )
             # first choice: clip to the part of the map being shown
             window = self.tr(self.CLIP_TO_WINDOW)
-            self.dlg.mMapLayerComboBox_clip_polygon.setAdditionalItems([window])
-            self.dlg.mMapLayerComboBox_clip_polygon.setCurrentIndex(
-                self.dlg.mMapLayerComboBox_clip_polygon.findText(window)
-            )
+            for clip_combo in (self.dlg.mMapLayerComboBox_clip_polygon,
+                               self.dlg.mMapLayerComboBox_clip_layer_polygon):
+                clip_combo.setFilters(QgsMapLayerProxyModel.Filter.PolygonLayer)
+                clip_combo.setAdditionalItems([window])
+                clip_combo.setCurrentIndex(clip_combo.findText(window))
             self.dlg.pushButton_clip_all_layers.clicked.connect(self.procClipAllLayers)
             self.dlg.pushButton_clip_to_window.clicked.connect(self.procClipToWindow)
 

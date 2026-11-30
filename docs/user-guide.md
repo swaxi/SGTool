@@ -522,9 +522,9 @@ Radioelement concentrations are compositional data: positive, skewed, and not in
 
 ![The Utils tab](images/ui/tab_utils.png)
 
-- **Clip to Window** (Utils tab) clips the selected grid to the area shown in the map, and saves it as `<name>_clip.tif`. It is the quickest way to try slow filters on a small area.
+- **Clip Layer** (Utils tab, **Clip Current Layer**) clips the selected grid to the area shown in the map, or to a polygon layer chosen in **Clip polygon**, and saves it as `<name>_clip.tif`. Clipping to the map window is the quickest way to try slow filters on a small area.
 - **Create polygon based on grid** (Utils tab) outlines the area of the grid that has data, for example to clip worms or Euler solutions to the grid.
-- **Clip all Layers** clips every layer of the project to the map window, or to a polygon layer chosen in **Clip polygon**, and saves them with a copy of the project, `<project>_clip.qgz`, in a folder you choose.
+- **Clip all Layers** (**Clip all Layers in Project**) clips every layer of the project to the map window, or to a polygon layer chosen in **Clip polygon**, and saves them with a copy of the project, `<project>_clip.qgz`, in a folder you choose.
 
 ---
 
@@ -580,6 +580,6 @@ In **ArcGIS Pro** the same filters are geoprocessing tools in the `SGTool.pyt` t
 | RTP looks wrong everywhere | Check Inc and Dec: press **Centroid IGRF** with the right survey date, and check the grid's CRS. |
 | Downward continuation is full of noise | It amplifies short wavelengths very fast. Use a smaller height, or low-pass the grid first. |
 | Edge effects (ringing or bands along the grid edges) | Normal for FFT filters near edges. Process a larger area and clip the result afterwards. |
-| A filter is slow | Try it on a clip first (**Clip to Window**), or use **Preview**. Skewness and kurtosis are slow on large windows. |
+| A filter is slow | Try it on a clip first (**Clip Layer** on the Utils tab), or use **Preview**. Skewness and kurtosis are slow on large windows. |
 | The file can't be overwritten | Close it in any other program. On Windows, QGIS plugins sometimes fail to write to drives other than C:. |
 | Nothing happens when pressing Apply | Check that a filter is ticked on the tab you are on, and that **Select Grid** shows a grid. Error messages appear in the QGIS message bar, with details in the Python console. |

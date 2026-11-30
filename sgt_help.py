@@ -83,8 +83,8 @@ SECTIONS = {
     "pushButton_save_metadata_xml": "SGTool Metadata (provenance)",
     "checkBox_NaN": "Threshold to NaN",
     "checkBox_polygons": "Create Clipping Polygon",
-    "pushButton_clip_to_window": "Clip to Window",
-    "pushButton_clip_all_layers": "Clip All Layers",
+    "pushButton_clip_to_window": "Clip Current Layer",
+    "pushButton_clip_all_layers": "Clip all Layers in Project",
     "pushButton_normalise": "Normalise Grids",
     "pushButton_3_applyProcessing_Conv_2": "Convert LUT to Grayscale",
 }

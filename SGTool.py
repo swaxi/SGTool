@@ -139,6 +139,7 @@ from .calcs.ConvolutionFilter import ConvolutionFilter
 from .calcs.GridData_no_pandas import QGISGridData
 from .calcs.SpatialStats import SpatialStats
 from .calcs import EdgeFilters
+from .calcs import FormLines
 from .calcs import Radiometrics
 from . import sgt_help
 from .calcs import TaylorContinuation
@@ -929,6 +930,43 @@ class SGTool:
         d.lineEdit_NAV_cof.setToolTip(self.tr(
             "Anisotropy scale (cof): 1 = isotropic; larger values smooth along strike\n"
             "and sharpen across it, separating close parallel sources (paper used 1, 2, 5)"))
+        d.pushButton_FormLines.setToolTip(self.tr(
+            "Trace smooth form lines along the crests of the selected grid and save\n"
+            "them as a polyline shapefile (<grid>_formlines.shp). Lines follow the\n"
+            "local trend (structure tensor) and are spline-smoothed, so they show the\n"
+            "longer trend rather than every pixel wiggle. Use an RTP 1VD (or NAV-Edge,\n"
+            "tilt) grid. Attributes: length (map units), mean crest strength,\n"
+            "coherence (trend consistency, -> confidence), gap_frac (bridged part).\n"
+            "Fainter features: lower Seed and Stop, raise Gap, set Local gain."))
+        d.doubleSpinBox_FL_seed.setToolTip(self.tr(
+            "Crest strength (0-1, rank within the grid) needed to START a line.\n"
+            "Lower it to start lines on fainter crests."))
+        d.doubleSpinBox_FL_stop.setToolTip(self.tr(
+            "Crest strength (0-1) below which a line is weak; it ends after Gap\n"
+            "cells of weak crest. Lower it to follow fading features further."))
+        d.doubleSpinBox_FL_gap.setToolTip(self.tr(
+            "Longest weak stretch (cells) a line may bridge, e.g. under cover or\n"
+            "where a unit is demagnetised. Bridged parts are counted in gap_frac."))
+        d.doubleSpinBox_FL_gain.setToolTip(self.tr(
+            "Local gain window (Gaussian sigma, cells; 0 = off). Divides crest\n"
+            "strength by its local RMS, like an AGC, so faint crests in quiet\n"
+            "domains are traced as readily as strong ones. Try 25-50 cells."))
+        d.doubleSpinBox_FL_orient.setToolTip(self.tr(
+            "Scale (cells) over which the trend is averaged. Larger = longer,\n"
+            "smoother lines, but tight fold hinges are rounded off."))
+        d.doubleSpinBox_FL_smooth.setToolTip(self.tr(
+            "Spline smoothing: rms deviation (cells) allowed from the traced path.\n"
+            "0 = follow the trace exactly; larger = straighter lines."))
+        d.doubleSpinBox_FL_ridge.setToolTip(self.tr(
+            "Gaussian scale (cells) of the crest detector. Raise it for noisy\n"
+            "grids or broad features."))
+        d.doubleSpinBox_FL_spacing.setToolTip(self.tr(
+            "Minimum separation (cells) between lines; a line stops when it\n"
+            "comes this close to one already traced."))
+        d.doubleSpinBox_FL_minlen.setToolTip(self.tr("Shortest line kept, in cells."))
+        d.doubleSpinBox_FL_turn.setToolTip(self.tr(
+            "Sharpest turn allowed, degrees per cell; the line stops at a sharper\n"
+            "bend (e.g. a crossing feature)."))
         d.checkBox_SNN.setToolTip(self.tr(
             "Symmetric Nearest Neighbour smoother: of each pair of cells symmetric\n"
             "about the centre, keep the one closer to the centre value, and average.\n"
@@ -5086,6 +5124,125 @@ class SGTool:
                 # Add the layer to the current QGIS project
                 self._add_output_layer(layer)
 
+    # ------------------------------------------------------------------
+    # Form lines: smooth polylines traced along crests (calcs/FormLines.py)
+    # ------------------------------------------------------------------
+    def _form_line_params(self):
+        d = self.dlg
+        return {
+            "seed": d.doubleSpinBox_FL_seed.value(),
+            "stop": d.doubleSpinBox_FL_stop.value(),
+            "gap": d.doubleSpinBox_FL_gap.value(),
+            "gain_window": d.doubleSpinBox_FL_gain.value(),
+            "orient_sigma": d.doubleSpinBox_FL_orient.value(),
+            "smooth": d.doubleSpinBox_FL_smooth.value(),
+            "ridge_sigma": d.doubleSpinBox_FL_ridge.value(),
+            "spacing": d.doubleSpinBox_FL_spacing.value(),
+            "min_length": d.doubleSpinBox_FL_minlen.value(),
+            "max_turn": d.doubleSpinBox_FL_turn.value(),
+        }
+
+    def procFormLines(self):
+        if self._busy():
+            return False
+        layers = QgsProject.instance().mapLayersByName(self.localGridName)
+        if not layers:
+            self.iface.messageBar().pushMessage(
+                "SGTool", "Select a grid first", level=Qgis.MessageLevel.Warning, duration=6)
+            return False
+        layer = layers[0]
+        if not layer.isValid() or not isinstance(layer, QgsRasterLayer):
+            return False
+        params = self._form_line_params()
+        if params["stop"] > params["seed"]:
+            self.iface.messageBar().pushMessage(
+                "SGTool", "Form lines: Stop must not be larger than Seed",
+                level=Qgis.MessageLevel.Warning, duration=8)
+            return False
+        self.diskGridPath = layer.dataProvider().dataSourceUri().split("|")[0]
+        if not os.path.exists(self.diskGridPath):
+            self.iface.messageBar().pushMessage(
+                "SGTool", "Form lines need a grid saved on disk",
+                level=Qgis.MessageLevel.Warning, duration=8)
+            return False
+        ext = layer.extent()
+        info = {
+            "xmin": ext.xMinimum(), "ymax": ext.yMaximum(),
+            "dx": layer.rasterUnitsPerPixelX(), "dy": layer.rasterUnitsPerPixelY(),
+            "crs": layer.crs(), "geographic": is_geographic(layer.crs()),
+        }
+        if info["geographic"]:
+            self.iface.messageBar().pushMessage(
+                "SGTool", "Form lines: the grid is in geographic coordinates; lengths and "
+                "smoothing are in cells, but reproject to a projected CRS for metric lengths",
+                level=Qgis.MessageLevel.Info, duration=10)
+        self._pending_messages = []
+        runner = copy.copy(self)
+        self.start_task(
+            f"SGTool: Form lines ({self.localGridName})",
+            lambda task: runner._run_form_lines(task, params),
+            on_success=lambda result: runner._finish_form_lines(result, params, info),
+            messages=runner._pending_messages,
+        )
+        return True
+
+    def _run_form_lines(self, task, params):
+        """Worker thread: read the grid and trace the lines."""
+        ds = gdal.Open(self.diskGridPath)
+        band = ds.GetRasterBand(1)
+        grid = band.ReadAsArray().astype(float)  # row 0 = north
+        nodata = band.GetNoDataValue()
+        if nodata is not None:
+            grid[grid == nodata] = np.nan
+        ds = None
+        return FormLines.form_lines(grid, callback=task.callback(), **params)
+
+    def _finish_form_lines(self, lines, params, info):
+        """Main thread: build the polyline layer, save it as a shapefile, load it."""
+        stem = os.path.splitext(self.diskGridPath)[0] + "_formlines"
+        out_path, k = stem + ".shp", 1
+        while os.path.exists(out_path):
+            out_path, k = f"{stem}_{k}.shp", k + 1
+        name = os.path.splitext(os.path.basename(out_path))[0]
+        mem = QgsVectorLayer("LineString?crs=" + info["crs"].authid(), name, "memory")
+        if not info["crs"].authid():
+            mem.setCrs(info["crs"])
+        fields = QgsFields()
+        for fname, ftype in (("id", _FIELD_INT), ("length", _FIELD_DOUBLE), ("len_cells", _FIELD_DOUBLE),
+                             ("mean_r", _FIELD_DOUBLE), ("coherence", _FIELD_DOUBLE),
+                             ("gap_frac", _FIELD_DOUBLE), ("confidence", _FIELD_STRING)):
+            fields.append(QgsField(fname, ftype))
+        pr = mem.dataProvider()
+        pr.addAttributes(fields)
+        mem.updateFields()
+        cell = (abs(info["dx"]) + abs(info["dy"])) / 2.0
+        feats = []
+        for i, ln in enumerate(lines):
+            xs = info["xmin"] + (ln["cols"] + 0.5) * info["dx"]
+            ys = info["ymax"] - (ln["rows"] + 0.5) * info["dy"]
+            f = QgsFeature(mem.fields())
+            f.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(float(x), float(y)) for x, y in zip(xs, ys)]))
+            co = ln["coherence"]
+            f.setAttributes([i + 1, round(ln["length"] * cell, 2), round(ln["length"], 1),
+                             round(ln["mean_r"], 3), round(co, 3), round(ln["gap_frac"], 3),
+                             "high" if co >= 0.6 else ("medium" if co >= 0.4 else "low")])
+            feats.append(f)
+        pr.addFeatures(feats)
+        mem.updateExtents()
+        if not self.save_layer_as_shapefile(mem, out_path):
+            self.iface.messageBar().pushMessage(
+                "SGTool", f"Form lines: could not write {out_path}",
+                level=Qgis.MessageLevel.Critical, duration=15)
+            return
+        self.write_metadata(out_path, "Form lines (orientation-guided crest following, spline-smoothed)",
+                            params, source=self.diskGridPath)
+        out = QgsVectorLayer(out_path, name, "ogr")
+        if out.isValid():
+            self._add_output_layer(out)
+        self.iface.messageBar().pushMessage(
+            "SGTool", f"Form lines: {len(lines)} polylines saved to {out_path}",
+            level=Qgis.MessageLevel.Success, duration=12)
+
     def set_normalise_in(self):
         """
         Opens a dialog for the user to select an input directory and sets the selected
@@ -7761,6 +7918,7 @@ class SGTool:
             self.dlg.pushButton_bspline_3.clicked.connect(self.procmultibsplineGridding)
 
             self.dlg.pushButton_worms.clicked.connect(self.procBSDworms)
+            self.dlg.pushButton_FormLines.clicked.connect(self.procFormLines)
 
             self.dlg.pushButton_normalise.clicked.connect(self.procNormalise)
             self.dlg.pushButton_select_normalise_in.clicked.connect(

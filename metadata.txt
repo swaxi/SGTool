@@ -7,7 +7,7 @@ name=SGTool
 qgisMinimumVersion=3.24
 qgisMaximumVersion=4.99
 description=Simple Potential Field Processing
-version=0.4.10
+version=0.4.11
 author=Mark Jessell
 email=mark.jessell@uwa.edu.au
 
@@ -21,7 +21,9 @@ repository=https://github.com/swaxi/SGTool
 
 hasProcessingProvider=no
 # Uncomment the following line and add your changelog:
-changelog=0.4.10
+changelog=0.4.11
+      * [New Feature] Form Lines (Edge Detectors): traces smooth polylines along the crests of a grid (trend-following, spline-smoothed) to a shapefile, with settings to follow fainter features (Seed, Stop, Gap, Local gain)
+      0.4.10
       * [Bug Fix] BSD worms failed with a ValueError since the 0.4.9 code reorganisation (also pysgtool's worm_points); worms are again identical to 0.4.8
       0.4.9
       * [New Feature] pysgtool: SGTool's calculations as a Python package installed with pip, run without QGIS or ArcGIS (see docs/pysgtool.md)

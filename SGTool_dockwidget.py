@@ -1261,6 +1261,48 @@ class SGToolDockWidget(QDockWidget):
         g.addWidget(lbl_cof,               1, 3)
         g.addWidget(self.lineEdit_NAV_cof, 1, 4)
 
+        # --- Form lines: smooth polylines traced along crests -> shapefile
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setFrameShadow(QFrame.Sunken)
+        g.addWidget(sep, 2, 0, 1, 6)
+        lbl_fl = QLabel(_tr("Form lines (smooth polylines along crests, saved as a shapefile)"))
+        lbl_fl.setStyleSheet("font-weight: bold;")
+        g.addWidget(lbl_fl, 3, 0, 1, 6)
+
+        fl = QGridLayout()
+        fl.setSpacing(4)
+
+        def num(attr, label, value, lo, hi, stepv, decimals, row, col):
+            lbl = QLabel(_tr(label))
+            lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            sb = QDoubleSpinBox()
+            sb.setDecimals(decimals)
+            sb.setRange(lo, hi)
+            sb.setSingleStep(stepv)
+            sb.setValue(value)
+            sb.setFixedWidth(65)
+            setattr(self, attr, sb)
+            fl.addWidget(lbl, row, col)
+            fl.addWidget(sb, row, col + 1)
+
+        num("doubleSpinBox_FL_seed",    "Seed",            0.85, 0.05, 1.0, 0.05, 2, 0, 0)
+        num("doubleSpinBox_FL_stop",    "Stop",            0.55, 0.0, 1.0, 0.05, 2, 0, 2)
+        num("doubleSpinBox_FL_gap",     "Gap (cells)",     6.0, 0.0, 200.0, 1.0, 1, 0, 4)
+        num("doubleSpinBox_FL_gain",    "Local gain (cells)", 0.0, 0.0, 500.0, 5.0, 0, 1, 0)
+        num("doubleSpinBox_FL_orient",  "Trend scale (cells)", 5.0, 1.0, 100.0, 1.0, 1, 1, 2)
+        num("doubleSpinBox_FL_smooth",  "Smoothing (cells)", 1.0, 0.0, 20.0, 0.25, 2, 1, 4)
+        num("doubleSpinBox_FL_ridge",   "Crest scale (cells)", 1.5, 0.5, 20.0, 0.5, 1, 2, 0)
+        num("doubleSpinBox_FL_spacing", "Spacing (cells)", 2.5, 0.5, 50.0, 0.5, 1, 2, 2)
+        num("doubleSpinBox_FL_minlen",  "Min length (cells)", 15.0, 2.0, 10000.0, 5.0, 0, 2, 4)
+        num("doubleSpinBox_FL_turn",    "Max turn (deg/cell)", 12.0, 1.0, 90.0, 1.0, 0, 3, 0)
+
+        self.pushButton_FormLines = QPushButton(_tr("Calculate Form Lines"))
+        self.pushButton_FormLines.setStyleSheet("font-weight: bold;")
+        fl.addWidget(self.pushButton_FormLines, 3, 2, 1, 4)
+        fl.setColumnStretch(6, 1)
+        g.addLayout(fl, 4, 0, 1, 6)
+
         g.setColumnStretch(5, 1)
         return gb
 

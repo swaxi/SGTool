@@ -52,6 +52,7 @@ A quick guide to which method to use for a task. The links go to the part of thi
 | **Remove regional** | [Remove Regional](#other-ways-to-separate-wavelengths-fft-filters-tab) | Grav/Mag |
 | **Show absolute value variation in images** | Use colour images | Any |
 | **Simplify a grid into domains** | [Kuwahara; Symmetric Nearest Neighbour](#simplify-a-grid-into-domains-conv--stats-tab) | Any |
+| **Trace layering as form lines** | [Form Lines](#step-by-step-form-lines-fft-filters-tab) of the [Tilt Angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab); filter and style them by confidence, strike and straightness | Grav/Mag |
 
 ---
 
@@ -227,6 +228,38 @@ The **Edge Detectors** group maps the edges of sources with balanced, dimensionl
 ![NAV-Edge of the RTP, zoomed](images/examples/nav_edge_zoom.png)
 
 Both show fine, cell-scale texture: zoomed out over a whole grid they can look grey on screen, so zoom in, or use a larger window, to see the edges.
+
+### Step by step: form lines [FFT Filters+ Tab]
+
+**Form Lines** traces the magnetic layering as smooth polylines (form lines) and saves them as a shapefile you can edit, filter and style like any other vector layer. Use them as a first draft of the layering, foliation and fold traces in an interpretation.
+
+1. Make the tilt angle of the RTP: select `ogrm_usgs_mag_tmi_RTP`, tick **Tilt Angle** and press **Apply Processing** (see [vertical derivative and tilt angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab)). The tilt angle is the best input because it is balanced: the crests of weak layers are traced as readily as strong ones.
+2. Select the result, `ogrm_usgs_mag_tmi_RTP_TA`, in **Select Grid**.
+3. Under **Form lines**, leave the settings at their defaults for a first run and press **Calculate Form Lines**. It runs in the background (about 30 s for the example grid) and adds `ogrm_usgs_mag_tmi_RTP_TA_formlines.shp` to the project.
+4. Look at the lines over the tilt angle. If faint layering is missed, lower **Seed** and **Stop**, raise **Gap**, or set **Local gain** to 25–50 cells. If the lines are too wiggly, raise **Trend scale** or **Smoothing**; if they cut across tight fold hinges, lower **Trend scale**. Each run is saved as a new file (`_formlines_1`, …), so you can compare settings.
+
+![Form lines of the tilt angle, zoomed](images/examples/form_lines_zoom.png)
+
+**What the attributes mean.** Open the layer's attribute table to see one row per line:
+
+| Field | What it tells you |
+|---|---|
+| `length`, `len_cells` | Length along the line, in map units and in cells |
+| `mean_r` | How strong a crest the line follows (0–1) |
+| `coherence` → `confidence` | How consistently parallel the layering is around the line: `high` (≥ 0.6), `medium` or `low` (< 0.4). Start by showing only the high and medium lines |
+| `gap_frac` | The fraction of the line bridged across weak stretches (0 = continuous crest) |
+| `strike` | The mean trend of the line, in degrees clockwise from north, 0–180 (0 and 180 are both N–S) |
+| `straight` | Straightness: the distance between the ends divided by the length along the line. Near 1 for straight lines (dykes, faults, straight limbs), lower for curved ones (fold closures, layers wrapped around intrusions) |
+
+**Tips.**
+
+- To colour the lines by trend, use *Graduated* styling on `strike` with a cyclic colour ramp (one that starts and ends with the same colour), because 0° and 180° are the same trend.
+- To pick out one set of lines, filter the layer, for example `"strike" > 110 AND "strike" < 150 AND "confidence" != 'low'`.
+- Read `strike` together with `straight`: for a strongly curved line (`straight` below about 0.7) the segments point in many directions and the mean strike says little about it.
+
+![Form lines coloured by strike and by straightness](images/examples/form_lines_attributes.png)
+
+The [reference](reference.md#form-lines) explains every setting, how the lines are traced and how each attribute is calculated.
 
 ---
 

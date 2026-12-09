@@ -934,8 +934,9 @@ class SGTool:
             "Trace smooth form lines along the crests of the selected grid and save\n"
             "them as a polyline shapefile (<grid>_formlines.shp). Lines follow the\n"
             "local trend (structure tensor) and are spline-smoothed, so they show the\n"
-            "longer trend rather than every pixel wiggle. Use an RTP 1VD (or NAV-Edge,\n"
-            "tilt) grid. Attributes: length (map units), mean crest strength,\n"
+            "longer trend rather than every pixel wiggle. Best input: the tilt angle of\n"
+            "the RTP (balanced, so weak layers are traced too); RTP 1VD or NAV-Edge also\n"
+            "work. Attributes: length (map units), mean crest strength,\n"
             "coherence (trend consistency, -> confidence), gap_frac (bridged part),\n"
             "strike (mean, deg from N, 0-180), straight (chord / path length, 1 = straight).\n"
             "Fainter features: lower Seed and Stop, raise Gap, set Local gain."))

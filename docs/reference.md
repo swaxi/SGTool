@@ -14,7 +14,7 @@ For each method, *Reference* gives the primary published source (listed in full 
 - [Controls common to all tabs](#controls-common-to-all-tabs)
 - [Running calculations](#running-calculations): [Live preview](#live-preview), [Background calculations](#background-calculations)
 - [Output names](#output-names)
-- [FFT Filters+ tab](#fft-filters-tab): [How the FFT filters are applied](#how-the-fft-filters-are-applied), [Grav/Mag](#gravmag-filters), [Frequency](#frequency-filters), [Gradient](#gradient-filters), [Edge detectors](#edge-detectors), [Euler](#euler-deconvolution)
+- [FFT Filters+ tab](#fft-filters-tab): [How the FFT filters are applied](#how-the-fft-filters-are-applied), [Grav/Mag](#gravmag-filters), [Frequency](#frequency-filters), [Gradient](#gradient-filters), [Edge detectors](#edge-detectors), [Form lines](#form-lines), [Euler](#euler-deconvolution)
 - [Conv + Stats tab](#conv--stats-tab): [Convolution](#convolution-filters), [Domain detection](#domain-detection), [Spatial statistics](#spatial-statistics), [Landform](#landform)
 - [Multiband tab](#multiband-tab): [Radiometrics](#radiometrics) (Efimov, Kd/Ud, ternary gradient), [Multivariate](#multivariate-statistical-analysis) (log-ratios, PCA, ICA)
 - [Grid + Wavelets tab](#grid--wavelets-tab): [Import](#import-point-or-line-data), [Gridding](#gridding), [Worms](#bsdworms)
@@ -131,6 +131,7 @@ Each result is saved as a GeoTIFF beside the input grid, named after it with a s
 | NAV-Edge | `_NAV` | Kuwahara | `_Kuw` |
 | Efimov F-parameter | `_Efimov` | Kd / Ud | `_Kd` / `_Ud` |
 | Ternary gradient | `_TernGrad` | Log-ratio transform | `_CLR` / `_ILR` (multiband) |
+| Form lines | `_formlines` (shapefile) | | |
 
 ---
 
@@ -138,7 +139,7 @@ Each result is saved as a GeoTIFF beside the input grid, named after it with a s
 
 ![The FFT Filters+ tab](images/ui/tab_fft_filters.png)
 
-The tab is named FFT Filters**+** because, besides the Fourier-domain filters, it has the edge detectors (NSTD and NAV-Edge) and Euler deconvolution, which are used on the same reduced-to-pole or gravity grids.
+The tab is named FFT Filters**+** because, besides the Fourier-domain filters, it has the edge detectors (NSTD and NAV-Edge), form lines and Euler deconvolution, which are used on the same reduced-to-pole or gravity grids.
 
 ### How the FFT filters are applied
 
@@ -613,6 +614,68 @@ where $`\bar{f}`$ is the mean of the window and $`Q`$ an anisotropic Gaussian, $
 The same, zoomed.
 
 ![NAV-Edge, zoomed](images/examples/nav_edge_zoom.png)
+
+### Form Lines
+
+Traces smooth polylines along the crests of a grid, following the local trend of the layering, and saves them as a polyline shapefile. Each line is one *form line*: a trace of a magnetic layer, foliation or other linear feature, drawn as a continuous curve rather than as a chain of pixels. Unlike a skeleton of the ridges, the lines follow the trend over several cells and are fitted with a smoothing spline, so they show the longer trend of a feature rather than every pixel wiggle, and they bridge short weak stretches (under cover, or where a unit is demagnetised).
+
+**Input.** Use the **tilt angle of the RTP** (`_TA`): it is balanced, so the crests of weak and strong layers are traced alike. The first vertical derivative of the RTP (`_d1z`) or a NAV-Edge grid also work, but on an unbalanced grid such as the 1VD the strong layers take most of the lines; set **Local gain** to compensate. The grid must be saved on disk. Use a projected CRS: in geographic coordinates the lines are still traced, but the lengths are in degrees.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Seed** | 0.85 | Crest strength (0–1, a rank within the grid) needed to *start* a line. Lower it to start lines on fainter crests |
+| **Stop** | 0.55 | Crest strength below which a line is *weak*. Must not be larger than Seed. Lower it to follow fading features further |
+| **Gap (cells)** | 6 | Longest weak stretch a line may bridge; a line ends after a longer one, and a weak tail is trimmed |
+| **Local gain (cells)** | 0 (off) | Gaussian window over which the crest strength is divided by its local RMS (an AGC), so faint crests in quiet domains compete with strong ones. Try 25–50 cells |
+| **Trend scale (cells)** | 5 | Scale over which the trend is averaged. Larger gives longer, smoother lines, but rounds off tight fold hinges |
+| **Smoothing (cells)** | 1 | RMS deviation of the spline from the traced path. 0 follows the trace exactly; larger values give straighter lines |
+| **Crest scale (cells)** | 1.5 | Gaussian scale of the crest detector. Raise it for noisy grids or broad features |
+| **Spacing (cells)** | 2.5 | Minimum separation of lines; a line stops when it comes this close to one already traced |
+| **Min length (cells)** | 15 | Shortest line kept |
+| **Max turn (deg/cell)** | 12 | Sharpest bend allowed; a line stops at a sharper one, for example where it meets a crossing feature |
+
+**Method.**
+
+1. Crest strength *R* = −(the most negative eigenvalue of the Hessian) of the grid smoothed with a Gaussian of **Crest scale** cells. It is large on narrow highs (crests) and is optionally divided by its local RMS (**Local gain**), then ranked to 0–1 within the grid, so **Seed** and **Stop** do not depend on the units or range of the grid.
+2. The trend at each point comes from the structure tensor of the gradient, smoothed over **Trend scale** cells and interpolated as a tensor, so the 180° ambiguity of a trend never reverses the direction of travel. Its coherence, (λ₁ − λ₂)/(λ₁ + λ₂), is 1 where the layering is perfectly parallel and 0 where it has no preferred direction.
+3. Lines start at crest cells (maxima of *R* across the strike) with *R* ≥ **Seed**, strongest first, skipping cells already covered by a line. From each seed the line steps half a cell at a time along the trend in both directions, each step nudged half-way to the crest maximum across the strike. It stops when it bends more sharply than **Max turn**, leaves the grid or its valid data, comes within **Spacing** of another line, or stays below **Stop** for more than **Gap** cells.
+4. Each line is fitted with a smoothing spline (**Smoothing**), and lines shorter than **Min length** are dropped.
+
+**Output.** `<grid>_formlines.shp` beside the grid (an existing file is not replaced: the new one is saved as `_formlines_1`, `_formlines_2` and so on), with the settings recorded in its [provenance metadata](#sgtool-metadata-provenance). One feature per line, with these attributes:
+
+| Field | Meaning |
+|---|---|
+| `id` | Line number, in the order traced (strongest seeds first) |
+| `length` | Length along the line, in map units (m for a projected grid) |
+| `len_cells` | The same length, in cells |
+| `mean_r` | Mean crest strength *R* along the line (0–1): how strong a crest it follows. Lines on faint crests, or bridging long gaps, have low values |
+| `coherence` | Mean trend coherence along the line (0–1): how consistently parallel the layering is around it. Low where the line crosses noisy or isotropic texture |
+| `gap_frac` | Fraction of the line's steps that are bridged weak stretches (0 = the crest is strong all along) |
+| `confidence` | `high` (coherence ≥ 0.6), `medium` (0.4–0.6) or `low` (< 0.4), from `coherence` |
+| `strike` | Mean strike of the line, in degrees clockwise from north, 0–180 (a line has a trend but no direction, so 0 and 180 are both N–S). It is the length-weighted *axial* mean of the azimuths of the line's segments: each azimuth is doubled, the unit vectors are averaged and the angle is halved, so segments trending 170° and 10° average to 0°, not 90°. Calculated in map units (for a geographic grid the longitudes are scaled by the cosine of the latitude) |
+| `straight` | Straightness: the straight-line distance between the line's ends divided by its length along the line. 1 is perfectly straight; 0.9 is a gently curved line; values below about 0.7 mean a strongly curved line, such as one around a fold closure |
+
+**Using the attributes.**
+
+- Filter or style the lines by `confidence`, `mean_r` and `gap_frac` to separate well-defined layering from lines traced through faint or noisy texture.
+- Use `strike` to style the lines by trend (with a cyclic colour scale, since 0° and 180° are the same trend), to pick out sets of a given trend with a filter such as `"strike" > 110 AND "strike" < 150`, or to plot a rose diagram, weighting each line by its `length`.
+- Use `straight` to separate straight lineaments (dykes, faults, straight limbs: values near 1) from curved form lines (fold closures, layers wrapped around intrusions: lower values).
+- The mean strike describes a line well only when it is fairly straight. For a strongly curved line (`straight` below about 0.7) the segments point in many directions, so the mean strike is poorly defined: for a half circle it can take any value. Read the two together.
+
+*Reference*: crest strength from the Hessian, Steger (1998); the structure tensor, Kass & Witkin (1987) and Bigün, Granlund & Wiklund (1991).
+*In SGTool*: original code (`calcs/FormLines.py`, which has no QGIS dependency; not yet in `pysgtool` or the Processing algorithms). The tracing, gap bridging and spline smoothing are SGTool's own; the spline is SciPy's `splprep`.
+
+**Example: form lines, default settings, of the tilt angle of the RTP.** 1193 lines, drawn by confidence over the tilt angle (grey). The strong NNW and NE layering gives long, high-confidence lines; the noisy texture between them gives shorter, low-confidence lines.
+
+![Form lines](images/examples/form_lines.png)
+
+The same, zoomed.
+
+![Form lines, zoomed](images/examples/form_lines_zoom.png)
+
+**The `strike` and `straight` attributes** of the same lines (zoomed). Left: the strike picks out the NNW (red-magenta, 150–180°) and NE (orange, 20–40°) sets and the E–W lines along the central shear zone. Right: the long lines along the NW layering are nearly straight (yellow); the curved lines (blue, below 0.85) bend around the ends of layers and across the shear zone.
+
+![Form line strike and straightness](images/examples/form_lines_attributes.png)
 
 ### Euler Deconvolution
 

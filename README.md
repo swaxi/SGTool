@@ -53,6 +53,7 @@ See the [Multiband tab](docs/reference.md#multiband-tab) and [Edge Detectors](do
 
 # Edge detection, domains and radiometrics
 - **Edge detectors** (FFT Filters+ tab): normalised standard deviation (NSTD) and NAV-Edge, balanced edge detectors for gravity and RTP magnetic grids
+- **Form lines** (FFT Filters+ tab): traces the layering of a grid (best the tilt angle of the RTP) as smooth polylines saved to a shapefile, with confidence, mean strike and straightness for each line
 - **Domain detection** (Conv + Stats tab): symmetric nearest neighbour and Kuwahara edge-preserving smoothers, which flatten noise inside domains while keeping the steps between them   
 
 # Petrophysics

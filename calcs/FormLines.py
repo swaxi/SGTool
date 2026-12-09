@@ -79,13 +79,39 @@ def crest_strength(grid, ridge_sigma=1.5, gain_window=0.0):
     return R, valid, a, nrm
 
 
+def line_shape(x, y):
+    """Mean strike and straightness of a polyline in map coordinates (y up).
+
+    mean_strike: length-weighted axial mean of the segment azimuths (doubled
+    angles, so opposite directions agree), in degrees clockwise from north,
+    0-180. straightness: chord length / path length (1 = straight, lower
+    values mean a curved or folded line). For a strongly curved line (e.g. a
+    fold closure, straightness below about 0.7) the segments point in many
+    directions and the mean strike is poorly defined. Returns (nan, nan) for
+    a line with no length.
+    """
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    ddx, ddy = np.diff(x), np.diff(y)
+    seg = np.hypot(ddx, ddy)
+    path = float(seg.sum()) if len(seg) else 0.0
+    if path <= 0:
+        return float("nan"), float("nan")
+    az2 = 2.0 * np.arctan2(ddx, ddy)
+    strike = 0.5 * np.degrees(np.arctan2(np.sum(seg * np.sin(az2)), np.sum(seg * np.cos(az2))))
+    chord = float(np.hypot(x[-1] - x[0], y[-1] - y[0]))
+    return float(round(strike, 6) % 180.0), min(chord / path, 1.0)
+
+
 def form_lines(grid, ridge_sigma=1.5, orient_sigma=5.0, seed=0.85, stop=0.55,
                gap=6.0, spacing=2.5, step=0.5, max_turn=12.0, smooth=1.0,
                min_length=15.0, gain_window=0.0, callback=None):
     """Trace smooth form lines; see the module docstring for the method.
 
     Returns a list of dicts: ``cols``, ``rows`` (arrays, fractional cells),
-    ``length`` (cells), ``mean_r``, ``coherence``, ``gap_frac``.
+    ``length`` (cells), ``mean_r``, ``coherence``, ``gap_frac``,
+    ``mean_strike`` (degrees from north, 0-180, assuming square cells with
+    row 0 at the top) and ``straightness`` (chord / path length); see
+    ``line_shape``.
     """
     _check(callback, 0.0)
     R, valid, a, nrm = crest_strength(grid, ridge_sigma, gain_window)
@@ -179,7 +205,9 @@ def form_lines(grid, ridge_sigma=1.5, orient_sigma=5.0, seed=0.85, stop=0.55,
             ccs, rrs = splev(np.linspace(0, 1, max(int(L), 4)), tck)
         except Exception:
             ccs, rrs = P[:, 1], P[:, 0]
+        strike, straight = line_shape(ccs, -np.asarray(rrs))
         lines.append({
+            "mean_strike": strike, "straightness": straight,
             "cols": np.asarray(ccs), "rows": np.asarray(rrs), "length": L,
             "mean_r": float(np.mean([_bilinear(R, p[0], p[1]) for p in pts[::4]])),
             "coherence": float(np.mean(coh)), "gap_frac": float(np.mean(gp)),

@@ -5,7 +5,7 @@
 The changelog is also in `metadata.txt`, which QGIS shows in the Plugin Manager.   
 
 ## 0.4.11
-      * [New Feature] Form Lines (Edge Detectors): traces smooth polylines along the crests of a grid (trend-following, spline-smoothed) to a shapefile, with settings to follow fainter features (Seed, Stop, Gap, Local gain)
+      * [New Feature] Form Lines (Edge Detectors): traces smooth polylines along the crests of a grid (trend-following, spline-smoothed) to a shapefile, with settings to follow fainter features (Seed, Stop, Gap, Local gain); each line gets a mean strike and a straightness (chord / path length)
 
 ## 0.4.10
       * [Bug Fix] BSD worms failed with a ValueError since the 0.4.9 code reorganisation (also pysgtool's worm_points); worms are again identical to 0.4.8

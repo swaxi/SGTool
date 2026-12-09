@@ -936,7 +936,8 @@ class SGTool:
             "local trend (structure tensor) and are spline-smoothed, so they show the\n"
             "longer trend rather than every pixel wiggle. Use an RTP 1VD (or NAV-Edge,\n"
             "tilt) grid. Attributes: length (map units), mean crest strength,\n"
-            "coherence (trend consistency, -> confidence), gap_frac (bridged part).\n"
+            "coherence (trend consistency, -> confidence), gap_frac (bridged part),\n"
+            "strike (mean, deg from N, 0-180), straight (chord / path length, 1 = straight).\n"
             "Fainter features: lower Seed and Stop, raise Gap, set Local gain."))
         d.doubleSpinBox_FL_seed.setToolTip(self.tr(
             "Crest strength (0-1, rank within the grid) needed to START a line.\n"
@@ -5210,7 +5211,8 @@ class SGTool:
         fields = QgsFields()
         for fname, ftype in (("id", _FIELD_INT), ("length", _FIELD_DOUBLE), ("len_cells", _FIELD_DOUBLE),
                              ("mean_r", _FIELD_DOUBLE), ("coherence", _FIELD_DOUBLE),
-                             ("gap_frac", _FIELD_DOUBLE), ("confidence", _FIELD_STRING)):
+                             ("gap_frac", _FIELD_DOUBLE), ("confidence", _FIELD_STRING),
+                             ("strike", _FIELD_DOUBLE), ("straight", _FIELD_DOUBLE)):
             fields.append(QgsField(fname, ftype))
         pr = mem.dataProvider()
         pr.addAttributes(fields)
@@ -5223,9 +5225,13 @@ class SGTool:
             f = QgsFeature(mem.fields())
             f.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(float(x), float(y)) for x, y in zip(xs, ys)]))
             co = ln["coherence"]
+            # strike and straightness in map units (lon scaled by cos(lat) for geographic grids)
+            kx = np.cos(np.radians(np.mean(ys))) if info["geographic"] else 1.0
+            strike, straight = FormLines.line_shape(xs * kx, ys)
             f.setAttributes([i + 1, round(ln["length"] * cell, 2), round(ln["length"], 1),
                              round(ln["mean_r"], 3), round(co, 3), round(ln["gap_frac"], 3),
-                             "high" if co >= 0.6 else ("medium" if co >= 0.4 else "low")])
+                             "high" if co >= 0.6 else ("medium" if co >= 0.4 else "low"),
+                             round(strike, 1), round(straight, 3)])
             feats.append(f)
         pr.addFeatures(feats)
         mem.updateExtents()

@@ -152,7 +152,7 @@ SGTool has four options in the **RTE/P** list:
 
 ### Step by step: RTP of the example grid [FFT Filters+ Tab]
 
-1. On **FFT Filters**, select `ogrm_usgs_mag_tmi` in **Select Grid**.
+1. On **FFT Filters+**, select `ogrm_usgs_mag_tmi` in **Select Grid**.
 2. Tick **RTE/P** and choose **RTP** in the list.
 3. Set the survey date in the date box, then press **Centroid IGRF**. SGTool calculates the field at the centre of the grid from the IGRF model and fills in **Inc**, **Dec** and **Int**. For the example with the default date (1 Jan 2000) these are 29.0, -5.4 and 36621.
    - You can type the values instead, if you know them from the survey report.

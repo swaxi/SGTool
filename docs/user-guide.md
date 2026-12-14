@@ -39,7 +39,7 @@ A quick guide to which method to use for a task. The links go to the part of thi
 | **Create outline polygon of grid** | [Create Clipping Polygon](#12-clip-grids-and-projects-utils-tab) | Any |
 | **Discriminate lithologies** | [Analytic Signal](#other-gradient-filters-fft-filters-tab) (Grav/Mag); RGB of radiometrics, [Ternary Gradient](#step-by-step-radiometric-ratios-multiband-tab) for their boundaries, [PCA of the log-ratios](#step-by-step-log-ratios-and-pca-multiband-tab) (Rad) | Grav/Mag/Rad |
 | **Enhance local contrast** | Use grey-scale images; [High Pass Filter](#other-ways-to-separate-wavelengths-fft-filters-tab) | Any |
-| **Find the edges of sources** | [NSTD; NAV-Edge](#edge-detectors-fft-filters-tab) | Grav/Mag |
+| **Find the edges of sources** | [NSTD; NAV-Edge](#edge-detectors-conv--stats-tab) | Grav/Mag |
 | **Harmonise multiple datasets** | [Normalise Grids](#11-combine-several-grids-radiometrics-log-ratios-pca-ica-normalising-colour-images-multiband-and-utils-tabs) | Grav/Mag |
 | **Highlight alteration** | [Analytic Signal](#other-gradient-filters-fft-filters-tab) in colour, semi-transparent over [Tilt Angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab) or [Vertical Derivative](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab) + [Automatic Gain Control](#automatic-gain-control-fft-filters-tab) (Grav/Mag); [Efimov F-parameter; Kd; Ud](#step-by-step-radiometric-ratios-multiband-tab) (Rad) | Grav/Mag/Rad |
 | **Highlight deep structures** | [Upward Continuation](#other-ways-to-separate-wavelengths-fft-filters-tab); [Low Pass Filter](#other-ways-to-separate-wavelengths-fft-filters-tab) | Grav/Mag |
@@ -52,7 +52,7 @@ A quick guide to which method to use for a task. The links go to the part of thi
 | **Remove regional** | [Remove Regional](#other-ways-to-separate-wavelengths-fft-filters-tab) | Grav/Mag |
 | **Show absolute value variation in images** | Use colour images | Any |
 | **Simplify a grid into domains** | [Kuwahara; Symmetric Nearest Neighbour](#simplify-a-grid-into-domains-conv--stats-tab) | Any |
-| **Trace layering as form lines** | [Form Lines](#step-by-step-form-lines-fft-filters-tab) of the [Tilt Angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab); filter and style them by confidence, strike and straightness | Grav/Mag |
+| **Trace layering as form lines** | [Form Lines](#step-by-step-form-lines-conv--stats-tab) of the [Tilt Angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab); filter and style them by confidence, strike and straightness | Grav/Mag |
 
 ---
 
@@ -93,8 +93,8 @@ The panel has seven tabs:
 
 | Tab | What it is for |
 |---|---|
-| **FFT Filters+** | Reduction to the pole or equator, continuation, vertical integration, line-noise removal, regional removal, band/high/low pass, AGC, derivatives, tilt angle, analytic signal, radial power spectrum, edge detectors (NSTD, NAV-Edge), Euler deconvolution |
-| **Conv + Stats** | Mean, median, Gaussian and directional filters, sun shading, edge-preserving smoothers (SNN, Kuwahara), window statistics, local anisotropy, MRVBF |
+| **FFT Filters+** | Reduction to the pole or equator, continuation, vertical integration, line-noise removal, regional removal, band/high/low pass, AGC, derivatives, tilt angle, analytic signal, radial power spectrum, Euler deconvolution |
+| **Conv + Stats** | Mean, median, Gaussian and directional filters, sun shading, window statistics, local anisotropy, edge detectors (NSTD, NAV-Edge), form lines, edge-preserving smoothers (SNN, Kuwahara), MRVBF |
 | **Multiband** | Radiometric ratios (Efimov F-parameter, Kd, Ud, ternary gradient), log-ratio transforms, PCA, ICA |
 | **Grid + Wavelets** | Importing point and line data, IDW and B-spline gridding, worms |
 | **Petrophys** | Apparent susceptibility and density grids, Henkel plots and histograms |
@@ -216,9 +216,9 @@ Derivatives sharpen anomalies and show the edges of magnetic or dense bodies, fa
 
 **Tip.** Tick **Preview** to try a power or direction and see the effect before saving.
 
-### Edge detectors [FFT Filters+ Tab]
+### Edge detectors [Conv + Stats Tab]
 
-The **Edge Detectors** group maps the edges of sources with balanced, dimensionless filters, so weak anomalies show as clearly as strong ones. Apply them to the RTP (or a gravity grid).
+The **Edge Detectors** group, on the Conv + Stats tab, maps the edges of sources with balanced, dimensionless filters, so weak anomalies show as clearly as strong ones. Apply them to the RTP (or a gravity grid).
 
 | Filter | Output | What it shows |
 |---|---|---|
@@ -229,12 +229,12 @@ The **Edge Detectors** group maps the edges of sources with balanced, dimensionl
 
 Both show fine, cell-scale texture: zoomed out over a whole grid they can look grey on screen, so zoom in, or use a larger window, to see the edges.
 
-### Step by step: form lines [FFT Filters+ Tab]
+### Step by step: form lines [Conv + Stats Tab]
 
 **Form Lines** traces the magnetic layering as smooth polylines (form lines) and saves them as a shapefile you can edit, filter and style like any other vector layer. Use them as a first draft of the layering, foliation and fold traces in an interpretation.
 
-1. Make the tilt angle of the RTP: select `ogrm_usgs_mag_tmi_RTP`, tick **Tilt Angle** and press **Apply Processing** (see [vertical derivative and tilt angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab)). The tilt angle is the best input because it is balanced: the crests of weak layers are traced as readily as strong ones.
-2. Select the result, `ogrm_usgs_mag_tmi_RTP_TA`, in **Select Grid**.
+1. Make the tilt angle of the RTP: on the FFT Filters+ tab, select `ogrm_usgs_mag_tmi_RTP`, tick **Tilt Angle** and press **Apply Processing** (see [vertical derivative and tilt angle](#step-by-step-vertical-derivative-and-tilt-angle-fft-filters-tab)). The tilt angle is the best input because it is balanced: the crests of weak layers are traced as readily as strong ones.
+2. On the Conv + Stats tab, select the result, `ogrm_usgs_mag_tmi_RTP_TA`, in **Select Grid**.
 3. Under **Form lines**, leave the settings at their defaults for a first run and press **Calculate Form Lines**. It runs in the background (about 30 s for the example grid) and adds `ogrm_usgs_mag_tmi_RTP_TA_formlines.shp` to the project.
 4. Look at the lines over the tilt angle. If faint layering is missed, lower **Seed** and **Stop**, raise **Gap**, or set **Local gain** to 25–50 cells. If the lines are too wiggly, raise **Trend scale** or **Smoothing**; if they cut across tight fold hinges, lower **Trend scale**. Each run is saved as a new file (`_formlines_1`, …), so you can compare settings.
 

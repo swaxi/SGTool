@@ -2571,8 +2571,6 @@ class SGTool:
             ("AGC", "procAGC", True, "checkBox_11_1vd_agc"),
             ("VI", "procvInt", True, "checkBox_4_PGrav"),
             ("THG", "procTHG", True, "checkBox_11_tot_hz_grad"),
-            ("NSTD", "procNSTD", True, "checkBox_NSTD"),
-            ("NAVEdge", "procNAVEdge", True, "checkBox_NAVEdge"),
         ],
         1: [  # Conv + Stats tab
             ("Mean", "procMean", True, "checkBox_Mean"),
@@ -2588,6 +2586,8 @@ class SGTool:
             ("SS_Kurtosis", "procSS_Kurtosis", True, "checkBox_SS_Kurtosis"),
             # previews the orientation (its last output), styled as the result
             ("SS_Anisotropy", "procSS_AnisotropyBoth", False, "checkBox_SS_Anisotropy"),
+            ("NSTD", "procNSTD", True, "checkBox_NSTD"),
+            ("NAVEdge", "procNAVEdge", True, "checkBox_NAVEdge"),
             ("SNN", "procSNN", True, "checkBox_SNN"),
             ("Kuwahara", "procKuwahara", True, "checkBox_Kuwahara"),
         ],
@@ -5147,6 +5147,8 @@ class SGTool:
     def procFormLines(self):
         if self._busy():
             return False
+        # Form Lines sit on the Conv + Stats tab: use that tab's grid
+        self.localGridName = self.dlg.mMapLayerComboBox_selectGrid_Conv.currentText()
         layers = QgsProject.instance().mapLayersByName(self.localGridName)
         if not layers:
             self.iface.messageBar().pushMessage(

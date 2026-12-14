@@ -359,7 +359,6 @@ class SGToolDockWidget(QDockWidget):
         sl.addWidget(self._group_grav_mag())
         sl.addWidget(self._group_freq_filters())
         sl.addWidget(self._group_gradient())
-        sl.addWidget(self._group_edge_detectors())
         sl.addWidget(self._group_euler())
         sl.addStretch()
 
@@ -866,8 +865,9 @@ class SGToolDockWidget(QDockWidget):
         sl.setContentsMargins(2, 2, 2, 2)
         sl.setSpacing(6)
         sl.addWidget(self._group_conv_filters())
-        sl.addWidget(self._group_domain_detection())
         sl.addWidget(self._group_spatial_stats())
+        sl.addWidget(self._group_edge_detectors())
+        sl.addWidget(self._group_domain_detection())
         sl.addWidget(self._group_landform())
         sl.addStretch()
         outer.addWidget(self._scroll_wrap(sc), 1)

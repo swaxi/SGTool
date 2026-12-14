@@ -51,7 +51,7 @@ from .calcs.mba_suggest import describe as describe_mba_suggestion, suggest_mba_
 from .calcs.saga_mba_gridding import mba_gridding
 from .calcs.sgt_cancel import OperationCancelled
 from .calcs.sgt_metadata import write_sgt_metadata
-from .sgt_crs import is_geographic
+from .sgt_crs import is_geographic, crs_id
 from .calcs.text_io import savetxt as savetxt_fast
 
 PROVIDER_ID = "sgtool"
@@ -897,10 +897,10 @@ class WormsAlgorithm(_SGToolAlgorithm):
                 "Worms need a grid in a projected (metre-based) coordinate system, "
                 "not latitude / longitude"
             )
-        authid = layer.crs().authid()
-        if not authid.upper().startswith("EPSG:"):
+        authid = crs_id(layer.crs())  # 'EPSG:nnnn', or WKT for a custom CRS
+        if not authid:
             raise QgsProcessingException(
-                "The grid needs a coordinate system with an EPSG code (the worm shapefile is "
+                "The grid needs a coordinate system (the worm shapefile is "
                 "written in it): assign one to the layer first"
             )
         if shapefile:
@@ -938,7 +938,7 @@ class WormsAlgorithm(_SGToolAlgorithm):
         try:
             grid.processor.bsdwormer(
                 arr, shim, source_path, num_levels, bottom_level, delta_z, shapefile,
-                int(authid.split(":")[1]), callback=callback,
+                authid, callback=callback,
             )
         except OperationCancelled:
             return {}

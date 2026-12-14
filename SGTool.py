@@ -153,7 +153,7 @@ from .calcs.aseggdf2parser import AsegGdf2Parser
 from .calcs.euler.euler_python import euler_deconv
 from .calcs.euler.estimates_statistics import window_stats
 from .calcs.text_io import savetxt as savetxt_fast
-from .sgt_crs import is_geographic
+from .sgt_crs import is_geographic, ermapper_crs_fix, crs_id
 from .calcs.sgt_metadata import (
     write_sgt_metadata,
     remove_sgt_metadata,
@@ -165,6 +165,7 @@ from .calcs.sgt_metadata import (
 from .sgt_tasks import SGToolTask
 from .sgt_processing import SGToolProvider, read_grid
 from .calcs.igrf.igrf_field import calc_igrf, grid_igrf, IGRF_GENERATION, looks_like_anomaly
+from .calcs.raster_io import crs_to_wkt
 from .calcs.workflow import history_steps
 from .sgt_workflow import (
     plan_steps, run_replay, output_paths, uniform_field, check_igrf_possible,
@@ -1321,6 +1322,7 @@ class SGTool:
         baseName = fileInfo.baseName()
 
         self.layer = QgsRasterLayer(self.diskGridPath, baseName)
+        self._apply_ermapper_crs(self.layer)
         if not self.is_layer_loaded(baseName):
             QgsProject.instance().addMapLayer(self.layer)
 
@@ -1800,6 +1802,42 @@ class SGTool:
             )
         del messages[:]
 
+    def _apply_ermapper_crs(self, layer):
+        """Give a grid whose CRS is an ER Mapper projection read without an
+        EPSG code (e.g. "NUTM29" with datum WGS84) the EPSG equivalent
+        (EPSG:32629), so its processed grids get a CRS other software
+        recognises. Only the layer changes, not the .ers file."""
+        if not isinstance(layer, QgsRasterLayer) or not layer.isValid():
+            return False
+        # set once per layer: a custom CRS (e.g. Adindan) has no EPSG code,
+        # so without this it would be set (and announced) at every selection
+        if layer.customProperty("sgtool/ermapper_crs") == layer.crs().toWkt():
+            return False
+        try:
+            fix = ermapper_crs_fix(layer)
+        except Exception:
+            print(traceback.format_exc())
+            return False
+        if fix is None:
+            return False
+        crs, projection, datum, proj4 = fix
+        layer.setCrs(crs)
+        layer.setCustomProperty("sgtool/ermapper_crs", layer.crs().toWkt())
+        layer.triggerRepaint()
+        source = f"{projection} ({datum})" if datum else projection
+        target = f"{crs.authid()} {crs.description()}" if crs.authid() else (
+            f"{crs.description()} ({proj4})" if proj4 else crs.description())
+        self.iface.messageBar().pushMessage(
+            "SGTool",
+            self.tr(
+                "{0}: ER Mapper projection {1} set to {2} for this layer, "
+                "so the grids made from it have this CRS. The grid file is unchanged."
+            ).format(layer.name(), source, target),
+            level=Qgis.MessageLevel.Info,
+            duration=20,
+        )
+        return True
+
     @staticmethod
     def _make_grid_info(layer):
         """Facts about a raster layer that calculations need, read on the main
@@ -1808,7 +1846,7 @@ class SGTool:
         crs = layer.crs()
         return {
             "geographic": is_geographic(crs),
-            "authid": crs.authid(),
+            "authid": crs_id(crs),  # 'EPSG:nnnn', or WKT for a custom CRS
             "extent": (ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum()),
             "centroid": (
                 (ext.xMinimum() + ext.xMaximum()) / 2.0,
@@ -4735,9 +4773,7 @@ class SGTool:
                 -extent.height() / rows,
             ]
         )
-        srs = osr.SpatialReference()
-        srs.ImportFromEPSG(int(reference_layer.crs().authid().split(":")[1]))
-        output_raster.SetProjection(srs.ExportToWkt())
+        output_raster.SetProjection(crs_to_wkt(crs_id(reference_layer.crs())))
 
         for i, arr in enumerate(bands, start=1):
             band = output_raster.GetRasterBand(i)
@@ -5021,7 +5057,7 @@ class SGTool:
         self.dy = layer.rasterUnitsPerPixelY()
         if not self.validCRS(layer):
             return False
-        crs = int(layer.crs().authid().split(":")[1])
+        crs = crs_id(layer.crs())  # 'EPSG:nnnn', or WKT for a custom CRS
 
         self.processor = GeophysicalProcessor(self.dx, self.dy, self.buffer)
         shps = self.dlg.checkBox_worms_shp.isChecked()
@@ -6601,6 +6637,7 @@ class SGTool:
                 self.layer = QgsRasterLayer(
                     self.diskGridPath, filename_without_extension
                 )
+                self._apply_ermapper_crs(self.layer)
 
                 if not self.is_layer_loaded(self.diskGridPath):
                     QgsProject.instance().addMapLayer(self.layer)
@@ -6970,13 +7007,8 @@ class SGTool:
             ]
             output_raster.SetGeoTransform(geotransform)
 
-            # Set CRS
-            srs = osr.SpatialReference()
-            epsg_code = (
-                reference_layer.crs().authid().split(":")[1]
-            )  # Extract the EPSG number
-            srs.ImportFromEPSG(int(epsg_code))
-            output_raster.SetProjection(srs.ExportToWkt())
+            # Set CRS (an EPSG code, or the WKT of a custom CRS)
+            output_raster.SetProjection(crs_to_wkt(crs_id(reference_layer.crs())))
         else:
             crs = self.dlg.mQgsProjectionSelectionWidget.crs().authid()
             srs = osr.SpatialReference()
@@ -7071,14 +7103,14 @@ class SGTool:
         Returns:
             bool: True if the layer has a valid CRS, False otherwise.
         """
-        if layer.crs().authid():
-            test_crs = layer.crs().authid().split(":")
-            if len(test_crs) != 2:
-                valid = False
-            else:
-                valid = True
+        crs = layer.crs()
+        if crs.authid():
+            valid = len(crs.authid().split(":")) == 2
         else:
-            valid = False
+            # a custom CRS without an EPSG code (e.g. Adindan / UTM zone 29N
+            # set for an ER Mapper grid) is fine if it is a real CRS, not
+            # just a name GDAL could not interpret
+            valid = crs.isValid() and bool(crs.toProj())
 
         if not valid:
             self.iface.messageBar().pushMessage(
@@ -7166,10 +7198,9 @@ class SGTool:
                             return False
 
                         # convert midpoint to lat/long
-                        magn_proj = self.layer.crs().authid().split(":")[1]
                         from pyproj import CRS
 
-                        crs_proj = CRS.from_user_input(int(magn_proj))
+                        crs_proj = CRS.from_user_input(crs_id(self.layer.crs()))
                         crs_ll = CRS.from_user_input(4326)
                         proj = Transformer.from_crs(crs_proj, crs_ll, always_xy=True)
                         long, lat = proj.transform(midx, midy)
@@ -7731,6 +7762,13 @@ class SGTool:
             self._gui_initialised = True
 
             self.define_tips()
+
+            # a grid chosen in any grid selector with an ER Mapper CRS (e.g.
+            # NUTM29) gets its EPSG equivalent; connected before the other
+            # handlers so they see the new CRS
+            for combo in self.dlg.findChildren(QgsMapLayerComboBox):
+                combo.layerChanged.connect(self._apply_ermapper_crs)
+                self._apply_ermapper_crs(combo.currentLayer())  # chosen already
 
             # Access the QgsMapLayerComboBox by its objectName
             self.dlg.mMapLayerComboBox_selectGrid.setFilters(

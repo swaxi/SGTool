@@ -1876,8 +1876,11 @@ class GeophysicalProcessor:
         # Save all results in a single shapefile
         driver = ogr.GetDriverByName("ESRI Shapefile")
         ds = driver.CreateDataSource(output_shapefile)
+        # crs: an EPSG number, 'EPSG:nnnn', or WKT for a CRS without a code
+        from .raster_io import crs_to_wkt
+
         spatial_ref = osr.SpatialReference()
-        spatial_ref.ImportFromEPSG(crs)
+        spatial_ref.ImportFromWkt(crs_to_wkt(crs))
         # 3D (PolylineZ): every vertex carries the worm level as its Z
         layer = ds.CreateLayer("polylines", spatial_ref, ogr.wkbLineString25D)
 

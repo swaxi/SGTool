@@ -93,16 +93,20 @@ def calc_igrf(date, alt, lat, lon):
 
 def _to_lonlat(authid):
     """Transformer (with .transform(x, y) -> lon, lat) from the grid's CRS (an
-    'EPSG:nnnn' code) to lon/lat. Uses pyproj, or GDAL where pyproj is not installed
-    (the ArcGIS Pro Python environment)."""
-    epsg = int(authid.split(":")[1])
+    'EPSG:nnnn' code, or WKT for a CRS without one) to lon/lat. Uses pyproj, or
+    GDAL where pyproj is not installed (the ArcGIS Pro Python environment)."""
+    is_epsg = str(authid).upper().startswith("EPSG:")
+    source = int(str(authid).split(":")[1]) if is_epsg else str(authid)
     try:
         from pyproj import CRS, Transformer
     except ImportError:
         from osgeo import osr
 
         src, dst = osr.SpatialReference(), osr.SpatialReference()
-        src.ImportFromEPSG(epsg)
+        if is_epsg:
+            src.ImportFromEPSG(source)
+        else:
+            src.ImportFromWkt(source)
         dst.ImportFromEPSG(4326)
         for ref in (src, dst):
             if hasattr(osr, "OAMS_TRADITIONAL_GIS_ORDER"):  # x = lon / easting, always
@@ -117,14 +121,15 @@ def _to_lonlat(authid):
 
         return _OsrTransformer()
     return Transformer.from_crs(
-        CRS.from_user_input(epsg), CRS.from_user_input(4326), always_xy=True
+        CRS.from_user_input(source), CRS.from_user_input(4326), always_xy=True
     )
 
 
 def grid_field(extent, authid, date, alt=0.0, corners=False):
     """IGRF inclination and declination for a grid.
 
-    extent: (xmin, ymin, xmax, ymax) in the grid's CRS; authid: e.g. 'EPSG:28350';
+    extent: (xmin, ymin, xmax, ymax) in the grid's CRS; authid: e.g. 'EPSG:28350'
+    (or WKT for a CRS without an EPSG code);
     date: decimal year; alt: km above sea level.
 
     Returns (inc, dec) at the grid centre. With corners=True returns

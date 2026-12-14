@@ -256,10 +256,10 @@ def uniform_field(path):
 
 def check_igrf_possible(grid_info):
     """None if the field direction can be worked out for this grid, else why not."""
-    authid = grid_info.get("authid") or ""
-    if not authid.upper().startswith("EPSG:"):
+    authid = grid_info.get("authid") or ""  # 'EPSG:nnnn' or WKT
+    if not authid.strip():
         return (
-            "The new grid needs a coordinate system with an EPSG code so that the "
+            "The new grid needs a coordinate system so that the "
             "IGRF field direction can be calculated for its location"
         )
     return None

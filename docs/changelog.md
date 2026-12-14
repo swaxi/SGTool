@@ -7,6 +7,8 @@ The changelog is also in `metadata.txt`, which QGIS shows in the Plugin Manager.
 ## 0.4.11
       * [New Feature] Form Lines (Edge Detectors): traces smooth polylines along the crests of a grid (trend-following, spline-smoothed) to a shapefile, with settings to follow fainter features (Seed, Stop, Gap, Local gain); each line gets a mean strike and a straightness (chord / path length)
       * [GUI Modification] Edge Detectors (with Form Lines) moved from the FFT Filters+ tab to the Conv + Stats tab, below Spatial Statistics, which now sits above Domain Detection
+      * [New Feature] ER Mapper grids with a projection such as NUTM29 / WGS84 (read by QGIS without an EPSG code) get the EPSG equivalent (EPSG:32629) when loaded or selected in SGTool, with a message; a UTM zone on a datum EPSG has no code for (NUTM29 / ADINDAN) gets a custom CRS (Clarke 1880, towgs84 -118,-14,218). The .ers file is unchanged and processed grids get the CRS
+      * [Bug Fix] Grids with a CRS that has no EPSG code (a custom CRS) can now be processed: outputs, worms and the IGRF calculations use its definition instead of failing
 
 ## 0.4.10
       * [Bug Fix] BSD worms failed with a ValueError since the 0.4.9 code reorganisation (also pysgtool's worm_points); worms are again identical to 0.4.8

@@ -329,13 +329,10 @@ def numpy_array_to_raster(
         ]
         output_raster.SetGeoTransform(geotransform)
 
-        # Set CRS
-        srs = osr.SpatialReference()
-        epsg_code = (
-            reference_layer.crs().authid().split(":")[1]
-        )  # Extract the EPSG number
-        srs.ImportFromEPSG(int(epsg_code))
-        output_raster.SetProjection(srs.ExportToWkt())
+        # Set CRS: 'EPSG:nnnn', or the WKT of a CRS without an EPSG code
+        from ..raster_io import crs_to_wkt
+
+        output_raster.SetProjection(crs_to_wkt(reference_layer.crs().authid()))
 
     # Write data to raster
     band = output_raster.GetRasterBand(1)

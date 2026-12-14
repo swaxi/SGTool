@@ -611,6 +611,7 @@ In **ArcGIS Pro** the same filters are geoprocessing tools in the `SGTool.pyt` t
 | "You need to specify lengths in degrees" or "needs a projected coordinate system" | The grid is in latitude/longitude. Reproject it to a metre-based system (**Raster > Projections > Warp**) and process the copy. |
 | RTP has strong stripes along the declination | The inclination is low. Use **Low-lat. RTP** or **RTE**. |
 | RTP looks wrong everywhere | Check Inc and Dec: press **Centroid IGRF** with the right survey date, and check the grid's CRS. |
+| A message says an ER Mapper projection was set for a layer | The `.ers` grid names its projection the ER Mapper way (e.g. `NUTM29`), which QGIS reads without an EPSG code. SGTool has given the layer the equivalent CRS (e.g. EPSG:32629, or *Adindan / UTM zone 29N* for datum ADINDAN), and the grids made from it get that CRS. The `.ers` file is not changed. See [Supported inputs](reference.md#supported-inputs). |
 | Downward continuation is full of noise | It amplifies short wavelengths very fast. Use a smaller height, or low-pass the grid first. |
 | Edge effects (ringing or bands along the grid edges) | Normal for FFT filters near edges. Process a larger area and clip the result afterwards. |
 | A filter is slow | Try it on a clip first (**Clip Layer** on the Utils tab), or use **Preview**. Skewness and kurtosis are slow on large windows. |

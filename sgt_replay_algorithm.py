@@ -20,7 +20,7 @@ from qgis.core import (
 
 from .calcs.sgt_metadata import read_sgt_metadata
 from .calcs.workflow import history_steps
-from .sgt_crs import is_geographic
+from .sgt_crs import is_geographic, crs_id
 from .sgt_processing import _SGToolAlgorithm, GROUP_UTIL
 from .sgt_workflow import (
     ReplayError, plan_steps, run_replay, output_paths, final_output_path,
@@ -120,7 +120,7 @@ class ReplayHistoryAlgorithm(_SGToolAlgorithm):
         ext = layer.extent()
         self._grid_info = {
             "geographic": is_geographic(layer.crs()),
-            "authid": layer.crs().authid(),
+            "authid": crs_id(layer.crs()),  # 'EPSG:nnnn', or WKT
             "extent": (ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum()),
         }
         needs_field = any(

@@ -855,7 +855,7 @@ Traces smooth polylines along the crests of a grid, following the local trend of
 - The mean strike describes a line well only when it is fairly straight. For a strongly curved line (`straight` below about 0.7) the segments point in many directions, so the mean strike is poorly defined: for a half circle it can take any value. Read the two together.
 
 *Reference*: crest strength from the Hessian, Steger (1998); the structure tensor, Kass & Witkin (1987) and Bigün, Granlund & Wiklund (1991).
-*In SGTool*: original code (`calcs/FormLines.py`, which has no QGIS dependency; not yet in `pysgtool` or the Processing algorithms). The tracing, gap bridging and spline smoothing are SGTool's own; the spline is SciPy's `splprep`.
+*In SGTool*: original code (`calcs/FormLines.py`, which has no QGIS dependency; in `pysgtool` as `Grid.form_lines()`, not in the Processing algorithms). The tracing, gap bridging and spline smoothing are SGTool's own; the spline is SciPy's `splprep`.
 
 **Example: form lines, default settings, of the tilt angle of the RTP.** 1193 lines, drawn by confidence over the tilt angle (grey). The strong NNW and NE layering gives long, high-confidence lines; the noisy texture between them gives shorter, low-confidence lines.
 
@@ -868,6 +868,45 @@ The same, zoomed.
 **The `strike` and `straight` attributes** of the same lines (zoomed). Left: the strike picks out the NNW (red-magenta, 150–180°) and NE (orange, 20–40°) sets and the E–W lines along the central shear zone. Right: the long lines along the NW layering are nearly straight (yellow); the curved lines (blue, below 0.85) bend around the ends of layers and across the shear zone.
 
 ![Form line strike and straightness](images/examples/form_lines_attributes.png)
+
+#### Phase method (crests + troughs)
+
+Set **Method** to **Phase (crests + troughs)** to trace crest *and* trough lines from one local-phase image. The local phase does not depend on amplitude, so a layer that fades or breaks into beads keeps its line; and crest and trough lines come from bands separated by the flanks, so **a crest line never crosses a trough line**. The crest-following settings above are not used, except **Min length**.
+
+**Input.** The RTP 1VD with AGC (or the tilt angle). Set **Wavelength** to the crest-to-crest spacing of the layering, in cells.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Wavelength (cells)** | 6 | Centre of the log-Gabor band-pass: the crest-to-crest spacing of the layering |
+| **Along strike (cells)** | 16 | Gaussian length (sigma) of the smoothing along the local trend; joins beads on one layer, keeps detail across strike. 0 = off |
+| **Phase gap (cells)** | 30 | Longest gap bridged between two line ends of the same polarity |
+| **Link angle (deg)** | 35 | Both ends must point within this angle of the bridge |
+| **Noise gate** | 0.25 | Lines whose mean gate (below) is lower are dropped; 0 = off |
+| **Keep gated lines** | off | Keep the dropped lines, flagged `below gate` |
+
+**Method.**
+
+1. Trend: the structure tensor of the gradient (5 cells) and of the envelope of the band-passed grid (25 cells), blended per cell towards the more coherent of the two. The envelope gives the trend of a row of beads even where each bead is elongated across the row.
+2. The grid is smoothed along the local trend (a bank of 16 oriented anisotropic Gaussians, **Along strike** × 0.7 cells, interpolated per cell at the local trend): the 2D form of stacking profiles along strike.
+3. The monogenic signal (Felsberg & Sommer 2001) of the smoothed grid at **Wavelength**: log-Gabor band-pass and Riesz transforms. Local phase is 0° on crests, 180° in troughs and 90° on the flanks (contacts); local amplitude is the energy.
+4. Crest band (phase < 45°) and trough band (phase > 135°), where the amplitude is at least 0.1 of its local mean and the trend is not random. Each band is thinned to one-pixel lines (Guo & Hall 1989).
+5. The lines are broken at junctions. Line ends of the same polarity are joined across gaps (**Phase gap**, **Link angle**) only where the phase along the bridge stays on that polarity's side, so a bridge never crosses a line of the other polarity.
+6. Lines are smoothed (5-cell moving average). A line is dropped if it is shorter than **Min length** or if its mean relative amplitude is below 0.5.
+
+**Noise gate.** Smoothing along strike makes parallel stripes even in pure noise, so the smoothed grid cannot tell real layering from noise. The *gate* is how strongly the grid itself, before smoothing, has one trend: the larger of the gradient-tensor coherence (10 cells) and the envelope coherence. Lines with a mean gate below **Noise gate** are dropped; lines from there up to 0.35 are flagged `possible noise`. On synthetic layered models with petrophysical noise the gate removed most lines invented in noise, but weak real layering in strong white noise can fall below it: use **Keep gated lines** to see what was dropped.
+
+**Output.** `<grid>_phaseformlines.shp` (numbered like the crest-following output), with the fields of the crest-following method except `confidence`, plus:
+
+| Field | Meaning |
+|---|---|
+| `polarity` | `crest` or `trough` |
+| `mean_r` | Mean local amplitude relative to its surroundings (not a 0–1 rank) |
+| `gate` | Mean gate along the line (0–1) |
+| `flag` | Empty, `possible noise` (gate below 0.35) or `below gate` (kept with **Keep gated lines**) |
+| `gap_frac` | Bridged fraction of the line's length |
+
+*Reference*: monogenic signal, Felsberg & Sommer (2001); log-Gabor filters, Field (1987); thinning, Guo & Hall (1989), with the deletion tables built as in scikit-image's `thin`.
+*In SGTool*: original code (`calcs/PhaseFormLines.py`, NumPy and SciPy only; in `pysgtool` as `Grid.form_lines(method="phase")`).
 
 ### Domain Detection
 

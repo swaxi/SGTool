@@ -141,6 +141,7 @@ from .calcs.GridData_no_pandas import QGISGridData
 from .calcs.SpatialStats import SpatialStats
 from .calcs import EdgeFilters
 from .calcs import FormLines
+from .calcs import PhaseFormLines
 from .calcs import Radiometrics
 from . import sgt_help
 from .calcs import TaylorContinuation
@@ -971,6 +972,31 @@ class SGTool:
         d.doubleSpinBox_FL_turn.setToolTip(self.tr(
             "Sharpest turn allowed, degrees per cell; the line stops at a sharper\n"
             "bend (e.g. a crossing feature)."))
+        d.comboBox_FL_method.setToolTip(self.tr(
+            "Crest following: traces crests along the local trend (settings above).\n"
+            "Phase: crests AND troughs from one local-phase image (monogenic signal\n"
+            "after smoothing along strike), so crest and trough lines never cross and\n"
+            "beaded or fading layers stay continuous. Uses Wavelength, Along strike,\n"
+            "Phase gap, Link angle, Noise gate and Min length; best on RTP 1VD + AGC.\n"
+            "Saved as <grid>_phaseformlines.shp with a polarity field."))
+        d.doubleSpinBox_FL_lam.setToolTip(self.tr(
+            "Phase: crest-to-crest spacing of the layering, in cells (band-pass centre)."))
+        d.doubleSpinBox_FL_along.setToolTip(self.tr(
+            "Phase: Gaussian length (sigma, cells) of the smoothing along the local\n"
+            "trend, which joins beads on one layer; 0 = off."))
+        d.doubleSpinBox_FL_pgap.setToolTip(self.tr(
+            "Phase: longest gap (cells) bridged between line ends of the same polarity.\n"
+            "A bridge is only made where the phase stays on that polarity's side."))
+        d.doubleSpinBox_FL_link.setToolTip(self.tr(
+            "Phase: both line ends must point within this angle of the bridge."))
+        d.doubleSpinBox_FL_gate.setToolTip(self.tr(
+            "Phase: false-layering gate. Smoothing along strike makes stripes even in\n"
+            "pure noise; lines where the grid itself has little trend coherence\n"
+            "(mean below this value) are dropped. Lines below 0.35 are flagged\n"
+            "'possible noise'. 0 = off."))
+        d.checkBox_FL_keep_gated.setToolTip(self.tr(
+            "Phase: keep lines below the noise gate, flagged 'below gate', instead of\n"
+            "dropping them (weak real layering can fall below the gate)."))
         d.checkBox_SNN.setToolTip(self.tr(
             "Symmetric Nearest Neighbour smoother: of each pair of cells symmetric\n"
             "about the centre, keep the one closer to the centre value, and average.\n"
@@ -5181,6 +5207,19 @@ class SGTool:
             "max_turn": d.doubleSpinBox_FL_turn.value(),
         }
 
+    def _phase_form_line_params(self):
+        d = self.dlg
+        return {
+            "method": "phase",
+            "wavelength": d.doubleSpinBox_FL_lam.value(),
+            "along": d.doubleSpinBox_FL_along.value(),
+            "gap": d.doubleSpinBox_FL_pgap.value(),
+            "link_angle": d.doubleSpinBox_FL_link.value(),
+            "gate_min": d.doubleSpinBox_FL_gate.value(),
+            "keep_gated": d.checkBox_FL_keep_gated.isChecked(),
+            "min_length": d.doubleSpinBox_FL_minlen.value(),
+        }
+
     def procFormLines(self):
         if self._busy():
             return False
@@ -5194,8 +5233,11 @@ class SGTool:
         layer = layers[0]
         if not layer.isValid() or not isinstance(layer, QgsRasterLayer):
             return False
-        params = self._form_line_params()
-        if params["stop"] > params["seed"]:
+        if self.dlg.comboBox_FL_method.currentIndex() == 1:
+            params = self._phase_form_line_params()
+        else:
+            params = self._form_line_params()
+        if params.get("stop", 0) > params.get("seed", 1):
             self.iface.messageBar().pushMessage(
                 "SGTool", "Form lines: Stop must not be larger than Seed",
                 level=Qgis.MessageLevel.Warning, duration=8)
@@ -5236,10 +5278,15 @@ class SGTool:
         if nodata is not None:
             grid[grid == nodata] = np.nan
         ds = None
+        if params.get("method") == "phase":
+            p = {k: v for k, v in params.items() if k != "method"}
+            return PhaseFormLines.phase_form_lines(grid, callback=task.callback(), **p)
         return FormLines.form_lines(grid, callback=task.callback(), **params)
 
     def _finish_form_lines(self, lines, params, info):
         """Main thread: build the polyline layer, save it as a shapefile, load it."""
+        if params.get("method") == "phase":
+            return self._finish_phase_form_lines(lines, params, info)
         stem = os.path.splitext(self.diskGridPath)[0] + "_formlines"
         out_path, k = stem + ".shp", 1
         while os.path.exists(out_path):
@@ -5287,6 +5334,57 @@ class SGTool:
             self._add_output_layer(out)
         self.iface.messageBar().pushMessage(
             "SGTool", f"Form lines: {len(lines)} polylines saved to {out_path}",
+            level=Qgis.MessageLevel.Success, duration=12)
+
+    def _finish_phase_form_lines(self, result, params, info):
+        """Main thread: crest and trough lines of the phase method in one shapefile."""
+        stem = os.path.splitext(self.diskGridPath)[0] + "_phaseformlines"
+        out_path, k = stem + ".shp", 1
+        while os.path.exists(out_path):
+            out_path, k = f"{stem}_{k}.shp", k + 1
+        name = os.path.splitext(os.path.basename(out_path))[0]
+        mem = QgsVectorLayer("LineString?crs=" + info["crs"].authid(), name, "memory")
+        if not info["crs"].authid():
+            mem.setCrs(info["crs"])
+        fields = QgsFields()
+        for fname, ftype in (("id", _FIELD_INT), ("polarity", _FIELD_STRING), ("length", _FIELD_DOUBLE),
+                             ("len_cells", _FIELD_DOUBLE), ("mean_r", _FIELD_DOUBLE),
+                             ("coherence", _FIELD_DOUBLE), ("gate", _FIELD_DOUBLE),
+                             ("flag", _FIELD_STRING), ("gap_frac", _FIELD_DOUBLE),
+                             ("strike", _FIELD_DOUBLE), ("straight", _FIELD_DOUBLE)):
+            fields.append(QgsField(fname, ftype))
+        pr = mem.dataProvider()
+        pr.addAttributes(fields)
+        mem.updateFields()
+        cell = (abs(info["dx"]) + abs(info["dy"])) / 2.0
+        feats, n = [], {"crest": 0, "trough": 0}
+        for pol, key in (("crest", "crests"), ("trough", "troughs")):
+            for ln in result.get(key, []):
+                xs = info["xmin"] + (ln["cols"] + 0.5) * info["dx"]
+                ys = info["ymax"] - (ln["rows"] + 0.5) * info["dy"]
+                f = QgsFeature(mem.fields())
+                f.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(float(x), float(y)) for x, y in zip(xs, ys)]))
+                kx = np.cos(np.radians(np.mean(ys))) if info["geographic"] else 1.0
+                strike, straight = FormLines.line_shape(xs * kx, ys)
+                f.setAttributes([len(feats) + 1, pol, round(ln["length"] * cell, 2), round(ln["length"], 1),
+                                 round(ln["mean_r"], 3), round(ln["coherence"], 3), round(ln["gate"], 3),
+                                 ln["flag"], round(ln["gap_frac"], 3), round(strike, 1), round(straight, 3)])
+                feats.append(f)
+                n[pol] += 1
+        pr.addFeatures(feats)
+        mem.updateExtents()
+        if not self.save_layer_as_shapefile(mem, out_path):
+            self.iface.messageBar().pushMessage(
+                "SGTool", f"Form lines: could not write {out_path}",
+                level=Qgis.MessageLevel.Critical, duration=15)
+            return
+        self.write_metadata(out_path, "Phase form lines (local phase of the along-strike smoothed grid; crests and troughs)",
+                            params, source=self.diskGridPath)
+        out = QgsVectorLayer(out_path, name, "ogr")
+        if out.isValid():
+            self._add_output_layer(out)
+        self.iface.messageBar().pushMessage(
+            "SGTool", f"Phase form lines: {n['crest']} crest and {n['trough']} trough lines saved to {out_path}",
             level=Qgis.MessageLevel.Success, duration=12)
 
     def set_normalise_in(self):

@@ -465,7 +465,8 @@ def write_vector(path, wkb, geometry_type, fields, wkt):
         from osgeo import ogr
 
         types = {"Point": ogr.wkbPoint, "Point Z": ogr.wkbPoint25D,
-                 "LineString Z": ogr.wkbLineString25D, "MultiPolygon": ogr.wkbMultiPolygon}
+                 "LineString": ogr.wkbLineString, "LineString Z": ogr.wkbLineString25D,
+                 "MultiPolygon": ogr.wkbMultiPolygon}
         driver = ogr.GetDriverByName(_DRIVERS[ext])
         if os.path.exists(path):
             driver.DeleteDataSource(path)

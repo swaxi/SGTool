@@ -410,6 +410,61 @@ def test_worm_lines(tmp_path):
     assert first.has_z and first.coords[0][2] == v["fields"]["Z"][0]
 
 
+# ---------------------------------------------------------------- form lines
+def layered(shape=(120, 160), spacing=8.0, noise=0.2, seed=3):
+    """Gently folded layering striking about N-S, crest to crest `spacing` cells."""
+    rng = np.random.default_rng(seed)
+    r, c = np.mgrid[0:shape[0], 0:shape[1]].astype(float)
+    a = np.cos(2 * np.pi * (c + 6 * np.sin(2 * np.pi * r / shape[0])) / spacing)
+    return sg.Grid(a + rng.normal(0, noise, shape), 100, origin=ORIGIN, crs=CRS, name="layers")
+
+
+def test_thin_keeps_diagonal_bands():
+    from pysgtool.calcs.PhaseFormLines import thin
+
+    band = np.zeros((40, 40), bool)
+    for i in range(5, 35):
+        band[i, i] = band[i, i + 1] = True
+    sk = thin(band)
+    assert 25 <= sk.sum() <= 31  # one pixel per row, not erased
+
+
+@pytest.mark.skipif(not has("shapely"), reason="needs shapely")
+def test_phase_form_lines(tmp_path):
+    from shapely.ops import unary_union
+
+    g = layered()
+    fl = g.form_lines("phase", wavelength=8, min_length=20)
+    pol = np.array(fl.fields["polarity"])
+    crests = [l for l, p in zip(fl.geometries, pol) if p == "crest"]
+    troughs = [l for l, p in zip(fl.geometries, pol) if p == "trough"]
+    assert 12 <= len(crests) <= 40 and 12 <= len(troughs) <= 40   # 20 layers of each
+    assert not unary_union(crests).intersects(unary_union(troughs))  # they never cross
+    strike = np.array(fl.fields["strike"])
+    assert np.median(np.minimum(strike, 180 - strike)) < 25          # about N-S
+    v = raster_io.read_vector(fl.save(tmp_path / "f.shp"))
+    assert len(v["wkb"]) == len(fl) and "flag" in v["fields"]
+
+
+def test_phase_form_lines_noise_gate():
+    from pysgtool.calcs.PhaseFormLines import phase_form_lines
+
+    noise = np.random.default_rng(5).normal(size=(120, 160))
+    off = phase_form_lines(noise, gate_min=0.0, min_length=20)
+    on = phase_form_lines(noise, gate_min=0.25, min_length=20)
+    n_off = len(off["crests"]) + len(off["troughs"])
+    assert len(on["crests"]) + len(on["troughs"]) < 0.5 * max(n_off, 1)
+
+
+def test_crest_form_lines():
+    if not has("shapely"):
+        pytest.skip("needs shapely")
+    fl = layered().form_lines("crest")
+    assert len(fl) >= 10 and set(fl.fields["polarity"]) == {"crest"}
+    with pytest.raises(ValueError):
+        layered().form_lines("pixel")
+
+
 # ---------------------------------------------------------------- others
 def test_mrvbf():
     y, x = np.mgrid[0:60, 0:60] * 30.0

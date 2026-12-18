@@ -18,6 +18,10 @@ So the results are those of the full transforms (to rounding), also for filters
 that are not Hermitian themselves (e.g. a fractional x or y derivative).
 """
 
+import os
+import shutil
+import tempfile
+
 import numpy as np
 
 
@@ -26,6 +30,46 @@ def fast_len(n):
     from scipy.fft import next_fast_len
 
     return next_fast_len(int(n), real=True)
+
+
+def _hermitian_part(filter_function, k1, k0, k1_m, k0_m, hermitian, nyq_row, nyq_col):
+    """The Hermitian part (H(k) + conj(H(-k))) / 2 of filter_function on the
+    wavenumber grids k1, k0, whose mirror bins (-k) are at k1_m, k0_m.
+    nyq_row / nyq_col: the index in these grids of the Nyquist row / column
+    (None if not there), the only bins evaluated twice when hermitian."""
+    # as numbers: a filter may be a mask (k <= cutoff), and True + True is True
+    H = np.broadcast_to(np.asarray(filter_function(k1, k0)) + 0.0, k1.shape)
+    if not hermitian:
+        H_m = np.asarray(filter_function(k1_m, k0_m)) + 0.0
+        return 0.5 * (H + np.conj(H_m)) if np.iscomplexobj(H_m) else 0.5 * (H + H_m)
+    out = H.copy()
+    lines = []
+    if nyq_row is not None:
+        lines.append((nyq_row, slice(None)))
+    if nyq_col is not None:
+        lines.append((slice(None), nyq_col))
+    for idx in lines:
+        H_m = np.asarray(filter_function(k1_m[idx], k0_m[idx])) + 0.0
+        out[idx] = 0.5 * (H[idx] + np.conj(H_m))
+    return out
+
+
+def _wavenumbers(n0, n1, d0, d1, flip0):
+    """(k0, k1, k0_m, k1_m): the 1-D wavenumbers of the half spectrum's rows
+    and columns, and those of their mirror bins, as RealSpectrum describes."""
+    from scipy.fft import fftfreq
+
+    h = n1 // 2 + 1
+    k0 = fftfreq(n0, d0) * 2 * np.pi
+    k1 = (fftfreq(n1, d1) * 2 * np.pi)[:h]
+    # wavenumbers of the mirror bins (-k): the Nyquist bins mirror onto themselves
+    k0_m = k0[(-np.arange(n0)) % n0]
+    cols = np.arange(h)
+    self_mirror = (cols == 0) | (2 * cols == n1)
+    k1_m = np.where(self_mirror, k1, -k1)
+    if flip0:
+        k0, k0_m = -k0, -k0_m
+    return k0, k1, k0_m, k1_m
 
 
 class RealSpectrum:
@@ -39,23 +83,14 @@ class RealSpectrum:
     """
 
     def __init__(self, grid, d0, d1, flip0=False, workers=-1):
-        from scipy.fft import fftfreq, rfft2
+        from scipy.fft import rfft2
 
         grid = np.asarray(grid, dtype=float)
         self.shape = grid.shape
         self.workers = workers
         n0, n1 = self.shape
         self.F = rfft2(grid, workers=workers)
-        h = self.F.shape[1]  # n1 // 2 + 1
-        k0 = fftfreq(n0, d0) * 2 * np.pi
-        k1 = (fftfreq(n1, d1) * 2 * np.pi)[:h]
-        # wavenumbers of the mirror bins (-k): the Nyquist bins mirror onto themselves
-        k0_m = k0[(-np.arange(n0)) % n0]
-        cols = np.arange(h)
-        self_mirror = (cols == 0) | (2 * cols == n1)
-        k1_m = np.where(self_mirror, k1, -k1)
-        if flip0:
-            k0, k0_m = -k0, -k0_m
+        k0, k1, k0_m, k1_m = _wavenumbers(n0, n1, d0, d1, flip0)
         # the filters get (axis-1 wavenumber, axis-0 wavenumber) grids
         self.k1, self.k0 = np.meshgrid(k1, k0)
         self.k1_m, self.k0_m = np.meshgrid(k1_m, k0_m)
@@ -68,27 +103,192 @@ class RealSpectrum:
         pole, low / high / band pass, integer-order derivatives...). Then it is
         its own Hermitian part except on the Nyquist row and column, whose bins
         mirror onto themselves, so only those are evaluated twice."""
-        # as numbers: a filter may be a mask (k <= cutoff), and True + True is True
-        H = np.broadcast_to(np.asarray(filter_function(self.k1, self.k0)) + 0.0,
-                            self.k1.shape)
-        if not hermitian:
-            H_m = np.asarray(filter_function(self.k1_m, self.k0_m)) + 0.0
-            return 0.5 * (H + np.conj(H_m)) if np.iscomplexobj(H_m) else 0.5 * (H + H_m)
-        out = H.copy()
         n0, n1 = self.shape
-        lines = []
-        if n0 % 2 == 0:
-            lines.append((n0 // 2, slice(None)))  # the Nyquist row
-        if n1 % 2 == 0:
-            lines.append((slice(None), H.shape[1] - 1))  # the Nyquist column
-        for idx in lines:
-            H_m = np.asarray(filter_function(self.k1_m[idx], self.k0_m[idx])) + 0.0
-            out[idx] = 0.5 * (H[idx] + np.conj(H_m))
-        return out
+        return _hermitian_part(
+            filter_function, self.k1, self.k0, self.k1_m, self.k0_m, hermitian,
+            n0 // 2 if n0 % 2 == 0 else None,
+            self.k1.shape[1] - 1 if n1 % 2 == 0 else None,
+        )
 
-    def apply(self, filter_function, hermitian=False):
-        """The real grid filtered by filter_function(k1, k0), full size."""
+    def apply(self, filter_function, hermitian=False, crop=None):
+        """The real grid filtered by filter_function(k1, k0), full size, or
+        only its part crop (a pair of slices with steps of 1, e.g. the grid
+        inside its padding)."""
         from scipy.fft import irfft2
 
-        return irfft2(self.F * self.response(filter_function, hermitian), s=self.shape,
-                      workers=self.workers)
+        out = irfft2(self.F * self.response(filter_function, hermitian), s=self.shape,
+                     workers=self.workers)
+        return out if crop is None else out[crop]
+
+    def close(self):
+        """Nothing to free (DiskSpectrum removes its files here)."""
+
+
+class DiskSpectrum:
+    """RealSpectrum, with the half spectrum in a temporary file instead of
+    memory, for grids whose transforms would not fit in memory.
+
+    The 2-D transform is done as 1-D transforms, along the rows then down the
+    columns, a block at a time; a filter is applied to a block of columns at a
+    time, its wavenumbers made for that block only. So memory holds the grid,
+    the result (only the part asked for) and a few blocks (of about
+    chunk_bytes each), and the grid only while it is transformed; the disk holds
+    the spectrum and a working copy, 16 bytes a cell of the grid in all.
+    Slower than RealSpectrum (the columns are read across the file), with the
+    same results to rounding.
+
+    folder: where the temporary folder goes (None: the system's temporary
+    folder). check: called between blocks, e.g. to stop on Cancel.
+    close() removes the files: call it when done (also on an error).
+    """
+
+    def __init__(self, grid, d0, d1, flip0=False, workers=-1, folder=None,
+                 chunk_bytes=64 * 2**20, check=None):
+        from scipy.fft import fft, rfft
+
+        self.shape = n0, n1 = np.shape(grid)
+        self.workers = workers
+        self._check = check if check is not None else (lambda: None)
+        self.h = h = n1 // 2 + 1
+        self._rows = max(1, int(chunk_bytes // (16 * h)))
+        self._cols = max(1, int(chunk_bytes // (16 * n0)))
+        self.F = self._G = None
+        self.dir = tempfile.mkdtemp(prefix="sgtool_fft_", dir=folder)
+        try:
+            self.F = np.memmap(os.path.join(self.dir, "spectrum.dat"),
+                               dtype=np.complex128, mode="w+", shape=(n0, h))
+            for r in range(0, n0, self._rows):
+                self._check()
+                block = np.asarray(grid[r:r + self._rows], dtype=float)
+                self.F[r:r + self._rows] = rfft(block, axis=1, workers=workers)
+            for c in range(0, h, self._cols):
+                self._check()
+                cs = slice(c, c + self._cols)
+                self.F[:, cs] = fft(self.F[:, cs], axis=0, workers=workers)
+        except BaseException:
+            self.close()
+            raise
+        self.k0, self.k1, self.k0_m, self.k1_m = _wavenumbers(n0, n1, d0, d1, flip0)
+
+    def apply(self, filter_function, hermitian=False, crop=None):
+        """The real grid filtered by filter_function(k1, k0), full size, or
+        only its part crop (a pair of slices with steps of 1): only the rows
+        of crop are transformed back, and only crop is kept in memory."""
+        from scipy.fft import ifft, irfft
+
+        n0, n1 = self.shape
+        h = self.h
+        if self._G is None:
+            self._G = np.memmap(os.path.join(self.dir, "work.dat"),
+                                dtype=np.complex128, mode="w+", shape=(n0, h))
+        G = self._G
+        nyq_row = n0 // 2 if n0 % 2 == 0 else None
+        for c in range(0, h, self._cols):
+            self._check()
+            cs = slice(c, min(c + self._cols, h))
+            k1, k0 = np.meshgrid(self.k1[cs], self.k0)
+            k1_m, k0_m = np.meshgrid(self.k1_m[cs], self.k0_m)
+            nyq_col = h - 1 - c if n1 % 2 == 0 and c <= h - 1 < cs.stop else None
+            H = _hermitian_part(filter_function, k1, k0, k1_m, k0_m, hermitian,
+                                nyq_row, nyq_col)
+            del k1, k0, k1_m, k0_m
+            G[:, cs] = ifft(self.F[:, cs] * H, axis=0, workers=self.workers)
+            del H
+        rows, cols = crop if crop is not None else (slice(None), slice(None))
+        r0, r1, _ = rows.indices(n0)
+        cols = slice(*cols.indices(n1))
+        out = np.empty((r1 - r0, len(range(n1)[cols])))
+        for r in range(r0, r1, self._rows):
+            self._check()
+            r_end = min(r + self._rows, r1)
+            block = irfft(G[r:r_end], n=n1, axis=1, workers=self.workers)
+            out[r - r0:r_end - r0] = block[:, cols]
+        return out
+
+    def close(self):
+        """Remove the temporary files."""
+        self.F = self._G = None  # unmaps them (nothing else holds a view)
+        if getattr(self, "dir", None):
+            shutil.rmtree(self.dir, ignore_errors=True)
+            self.dir = None
+
+    def __del__(self):
+        self.close()
+
+
+# Memory and disk for the Fourier filters of GeophysicalProcessor (one grid
+# through _apply_fourier_filters), in bytes, fitted to the peaks measured
+# (tracemalloc) as so much a cell of the padded grid plus so much a cell of the
+# source grid (its gap filling, plane fit and copies): in memory, 39 (analytic
+# signal) to 58 (reduction to the pole) and 87 (low-latitude RTP) a padded
+# cell; with DiskSpectrum 9, and the blocks; 36 to 59 a source cell, 68 to 85
+# with DiskSpectrum.
+FFT_RAM_PER_CELL = 80
+DISK_RAM_PER_CELL = 12
+SOURCE_RAM_PER_CELL = 85
+DISK_PER_CELL = 16  # DiskSpectrum's two files
+DISK_RAM_BLOCKS = 12 * 64 * 2**20  # DiskSpectrum's blocks while filtering
+
+
+def padded_shape(rows, cols, buffer):
+    """The size a rows x cols grid is padded to by a buffer of this many cells
+    each side (GeophysicalProcessor.optimize_grid_size)."""
+    return fast_len(rows + 2 * buffer), fast_len(cols + 2 * buffer)
+
+
+def fft_memory_estimate(rows, cols, buffer):
+    """What filtering a rows x cols grid with this buffer takes, in bytes:
+    {"padded": (n0, n1), "ram": in memory, "disk_ram": memory with the disk
+    cache (DiskSpectrum), "disk": the disk cache's files}."""
+    n0, n1 = padded_shape(rows, cols, buffer)
+    cells, source = n0 * n1, rows * cols
+    return {
+        "padded": (n0, n1),
+        "ram": FFT_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source,
+        "disk_ram": DISK_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source
+        + DISK_RAM_BLOCKS,
+        "disk": DISK_PER_CELL * cells,
+    }
+
+
+def available_memory():
+    """Physical memory free for use now, in bytes, or None if it is not known."""
+    try:
+        import psutil
+
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return int(stat.ullAvailPhys)
+        except Exception:
+            return None
+        return None
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return None

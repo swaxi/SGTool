@@ -21,7 +21,7 @@ from .worms.Utility import (
 )
 from .text_io import write_rows
 from .detrend import robust_plane
-from .fftutil import RealSpectrum, fast_len
+from .fftutil import DiskSpectrum, RealSpectrum, fast_len
 from .sgt_cancel import OperationCancelled
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,19 @@ class GeophysicalProcessor:
     def _check(self):
         if self.cancel_check is not None:
             self.cancel_check()
+
+    # A folder for the Fourier filters' spectra to go to disk in
+    # (fftutil.DiskSpectrum: slower, for grids whose transforms would not fit
+    # in memory), or None to keep them in memory
+    disk_cache = None
+
+    def _spectrum(self, buffered):
+        """The half spectrum of a padded grid, in memory or on disk (disk_cache).
+        Call its close() when done with it."""
+        if self.disk_cache:
+            return DiskSpectrum(buffered, self.dy, self.dx, flip0=True,
+                                folder=self.disk_cache, check=self._check)
+        return RealSpectrum(buffered, self.dy, self.dx, flip0=True)
 
     # --- Utility Methods ---
     def create_wavenumber_grids(self, nx, ny):
@@ -178,25 +191,14 @@ class GeophysicalProcessor:
             mode="linear_ramp",
         )
 
-        # Create a 2D Hanning window
-        window_y = np.hanning(padded_image.shape[0])
-        window_x = np.hanning(padded_image.shape[1])
-        hanning_window = np.outer(window_y, window_x)
-
-        # Lower alpha means less windowing effect
-        alpha = 0.5  # Adjust this value to control strength
-        modified_window = 1.0 - alpha * (1.0 - hanning_window)
-
-        # Apply the modified window
-        # padded_image = padded_image * modified_window
-
         alpha = 0.50  # Only taper 50% from each edge
         window_y = self.tukey_window(padded_image.shape[0], alpha)
         window_x = self.tukey_window(padded_image.shape[1], alpha)
-        tukey_window = np.outer(window_y, window_x)
 
-        # Apply the Tukey window
-        padded_image = padded_image * tukey_window  # * modified_window
+        # Apply the 2-D Tukey window, one axis at a time and in place (no
+        # grid-sized window: the padded grid is the biggest array here)
+        padded_image *= window_y[:, None]
+        padded_image *= window_x[None, :]
         return padded_image, padding_info
 
     def tukey_window(self, M, alpha=0.25):
@@ -228,15 +230,14 @@ class GeophysicalProcessor:
         """
         Remove the buffer from the edges of the grid.
         """
-        data = data  # + self.data_mean
+        return data[self._crop(padding_info)]
 
-        # Remove the buffer
-        return data[
-            padding_info["padding"]["top"] : padding_info["padding"]["top"]
-            + padding_info["original_dims"][1],
-            padding_info["padding"]["left"] : padding_info["padding"]["left"]
-            + padding_info["original_dims"][0],
-        ]
+    @staticmethod
+    def _crop(padding_info):
+        """(row slice, column slice) of the grid inside its padding."""
+        top, left = padding_info["padding"]["top"], padding_info["padding"]["left"]
+        cols, rows = padding_info["original_dims"]
+        return slice(top, top + rows), slice(left, left + cols)
 
     # --- Trend Removal ---
     def remove_polynomial_trend(self, x, y, z, grid_x, grid_y, degree=2):
@@ -666,13 +667,27 @@ class GeophysicalProcessor:
         median, _sx, _sy = self._plane_fit(filled_data)
         buffered_data, padding_info = self._mirror_buffer(filled_data - median, buffer_size)
         self._check()
-        spectrum = RealSpectrum(buffered_data, self.dy, self.dx, flip0=True)
+        spectrum = self._spectrum(buffered_data)
+        del buffered_data
+        try:
+            return self._low_latitude_rtp(
+                spectrum, filter_function, data, median, nan_mask,
+                padding_info, iterations, stripe_width, buffer_size, buffer_method,
+            )
+        finally:
+            spectrum.close()
+
+    def _low_latitude_rtp(
+        self, spectrum, filter_function, data, median, nan_mask,
+        padding_info, iterations, stripe_width, buffer_size, buffer_method,
+    ):
+        """reduction_to_pole_low_latitude from the padded grid's spectrum on."""
         self._check()
 
         if iterations and iterations > 0:
             m = int(iterations)
-            result = spectrum.apply(lambda kx, ky: filter_function(kx, ky, m, stripe_width), True)
-            result = self.remove_buffer(result, buffer_size, padding_info)
+            result = spectrum.apply(lambda kx, ky: filter_function(kx, ky, m, stripe_width), True,
+                                    crop=self._crop(padding_info))
             return self.restore_nan(result + median, nan_mask), m
 
         # an inverse transform per trial iteration count. m is chosen without
@@ -685,8 +700,8 @@ class GeophysicalProcessor:
         best, best_m, best_corr = None, 0, -np.inf
         for m in self.TSI_RTP_ITERATIONS:
             self._check()
-            result = spectrum.apply(lambda kx, ky, m=m: filter_function(kx, ky, m), True)
-            result = self.remove_buffer(result, buffer_size, padding_info)
+            result = spectrum.apply(lambda kx, ky, m=m: filter_function(kx, ky, m), True,
+                                    crop=self._crop(padding_info))
             t = result[valid] - np.mean(result[valid])
             denom = np.sqrt(np.sum(t**2) * np.sum(a**2))
             corr = np.sum(t * a) / denom if denom > 0 else -np.inf
@@ -695,9 +710,9 @@ class GeophysicalProcessor:
 
         if stripe_width and stripe_width > 0:
             best = spectrum.apply(
-                lambda kx, ky: filter_function(kx, ky, best_m, stripe_width), True
+                lambda kx, ky: filter_function(kx, ky, best_m, stripe_width), True,
+                crop=self._crop(padding_info),
             )
-            best = self.remove_buffer(best, buffer_size, padding_info)
 
         return self.restore_nan(best + median, nan_mask), best_m
 
@@ -720,12 +735,11 @@ class GeophysicalProcessor:
             data,
             ((pad["top"], pad["bottom"]), (pad["left"], pad["right"])),
             mode="symmetric",
-        )
-        window = np.outer(
-            taper(data.shape[0], pad["top"], pad["bottom"]),
-            taper(data.shape[1], pad["left"], pad["right"]),
-        )
-        return padded * window, padding_info
+        ).astype(float, copy=False)
+        # the 2-D taper, one axis at a time and in place
+        padded *= taper(data.shape[0], pad["top"], pad["bottom"])[:, None]
+        padded *= taper(data.shape[1], pad["left"], pad["right"])[None, :]
+        return padded, padding_info
 
     # --- Derivatives ---
 
@@ -1500,18 +1514,33 @@ class GeophysicalProcessor:
         # Fourier transform: real transforms on all cores (see fftutil); the
         # filters get the wavenumbers of create_wavenumber_grids (y positive north)
         self._check()
-        spectrum = RealSpectrum(buffered_data, self.dy, self.dx, flip0=True)
+        spectrum = self._spectrum(buffered_data)
+        del buffered_data
+        try:
+            return self._filter_spectrum(
+                spectrum, filter_functions, hermitian, buffer_size, padding_info,
+                plane, preserve_dc, median, nan_mask,
+                (trend, slope_x, slope_y) if plane is not None else None,
+            )
+        finally:
+            spectrum.close()
 
+    def _filter_spectrum(
+        self, spectrum, filter_functions, hermitian, buffer_size, padding_info,
+        plane, preserve_dc, median, nan_mask, fitted,
+    ):
+        """_apply_fourier_filters from the padded grid's spectrum on: one
+        result per filter. fitted: (trend, slope_x, slope_y) if plane."""
+        if plane is not None:
+            trend, slope_x, slope_y = fitted
         if isinstance(hermitian, bool):
             hermitian = [hermitian] * len(filter_functions)
         results = []
         for i, filter_function in enumerate(filter_functions):
             self._check()
-            filtered_data = spectrum.apply(filter_function, hermitian[i])
-
-            # Remove buffer
-            unbuffered_data = self.remove_buffer(
-                filtered_data, buffer_size, padding_info
+            # filtered, without the buffer
+            unbuffered_data = spectrum.apply(
+                filter_function, hermitian[i], crop=self._crop(padding_info)
             )
 
             if plane is None:

@@ -12,7 +12,7 @@ For each method, *Reference* gives the primary published source (listed in full 
 
 - [Example data and figures](#example-data-and-figures)
 - [Controls common to all tabs](#controls-common-to-all-tabs)
-- [Running calculations](#running-calculations): [Live preview](#live-preview), [Background calculations](#background-calculations)
+- [Running calculations](#running-calculations): [Live preview](#live-preview), [Background calculations](#background-calculations), [Memory and the disk cache](#memory-and-the-disk-cache)
 - [Output names](#output-names)
 - [FFT Filters+ tab](#fft-filters-tab): [How the FFT filters are applied](#how-the-fft-filters-are-applied), [Grav/Mag](#gravmag-filters), [Frequency](#frequency-filters), [Gradient](#gradient-filters), [Euler](#euler-deconvolution)
 - [Conv + Stats tab](#conv--stats-tab): [Convolution](#convolution-filters), [Spatial statistics](#spatial-statistics), [Edge detectors](#edge-detectors), [Form lines](#form-lines), [Domain detection](#domain-detection), [Landform](#landform)
@@ -102,6 +102,18 @@ Calculations run as QGIS background tasks, so QGIS stays usable while they work,
 - **Safe to keep working**: the settings are snapshotted when you press Apply, so editing the dialog, changing the selected grid or using the preview while a calculation runs does not affect it.
 - **Messages** raised during a calculation (for example "geographic grids need projected coordinates") are shown when it finishes, and a failure is reported in the message bar with the details in the Python console.
 - Importing XYZ/CSV/DAT points and the GRASS IDW dialog still run in the foreground.
+
+### Memory and the disk cache
+
+How much memory an FFT filter needs depends almost entirely on the size of the padded grid: the grid plus the padding on each side (up to **Max FFT Buffer**), rounded up to a size the FFT handles quickly. Before **Apply Processing** runs any of the FFT filters on the FFT Filters+ tab, SGTool estimates the memory they will need and compares it with the memory that is free. If they fit, nothing is shown. If not, a message gives the grid and padded sizes, the memory needed and free, and three choices:
+
+- **Use disk cache (slower)** (the default): the grid's spectrum is kept in temporary files instead of memory, and transformed a block at a time. This needs about a fifth as much memory for the FFT (or less), and about 16 bytes of disk per padded cell, in the system's temporary folder. If that drive does not have enough free space, you are asked to choose another folder. The results are the same, to rounding. The files are deleted when the filter finishes, also when it is cancelled.
+- **Run in memory anyway**: as before. The filter may fail with a memory error, or make the computer very slow.
+- **Cancel**: nothing is run.
+
+A smaller **Max FFT Buffer** also needs less memory. As a guide, a 10 000 × 10 000 grid padded by 5 000 cells on each side (20 000 × 20 000) needs about 38 GB in memory, or about 13 GB with the disk cache (plus 6 GB of disk).
+
+The check covers the filters run by **Apply Processing** on the FFT Filters+ and Petrophysics tabs, except Differential RTP and variable continuation. The live preview, the Processing toolbox algorithms and pysgtool always run in memory.
 
 ---
 

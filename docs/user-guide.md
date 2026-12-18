@@ -132,7 +132,8 @@ Things worth knowing:
 - **Lengths.** Wavelengths, heights and line spacings are in the grid's units: metres for a projected grid, degrees for a latitude/longitude grid (except continuation heights, which are always in metres). Reproject latitude/longitude grids to a metre-based system before processing where you can. Some tools (vertical integration, Euler deconvolution, the petrophysics grids) require it.
 - **Background calculation.** Calculations run in the background, so QGIS stays usable. **Cancel** stops a running calculation, and nothing is saved. See [Background Calculations](reference.md#background-calculations).
 - **Preview.** Tick **Preview** to see one filter on the area shown in the map, updated as you change its settings, without saving anything. The button then reads **Apply Preview**, which saves the previewed filter at full resolution. **Apply to Window** clips the grid to the map window first, then applies the filter to the clip. See [Live Preview](reference.md#live-preview).
-- **Max FFT Buffer (pixels)**, at the bottom of the FFT Filters+ tab, limits how much padding is added around a grid before an FFT filter. The default, 5000, normally means "pad by the grid's smaller dimension".
+- **Max FFT Buffer (pixels)**, at the bottom of the FFT Filters+ tab, limits how much padding is added around a grid before an FFT filter. The default, 5000, normally means "pad by the grid's smaller dimension". The padding can make the grid up to nine times bigger, so it sets how much memory an FFT filter needs.
+- **Not enough memory.** Before an FFT filter runs, SGTool checks whether it will fit in the memory that is free. If it won't, a message offers **Use disk cache (slower)**, **Run in memory anyway** or **Cancel**. See [Memory and the disk cache](reference.md#memory-and-the-disk-cache).
 - **History.** Every result records how it was made (see [section 13](#13-keep-track-of-your-processing-and-repeat-it)).
 
 ---

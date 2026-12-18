@@ -129,6 +129,7 @@ from .resources import *
 # Import the code for the DockWidget
 from .SGTool_dockwidget import SGToolDockWidget
 from .calcs.GeophysicalProcessor import GeophysicalProcessor
+from .calcs.fftutil import available_memory, fft_memory_estimate
 from .calcs.Cooper_Cowan_rtpvariable import rtpvariable as cooper_rtpvariable
 from .calcs.geosoft_grid_parser import *
 from .calcs.PSplot import PowerSpectrumDock
@@ -6086,7 +6087,114 @@ class SGTool:
             jobs = self._prepare_jobs(jobs)
             if not jobs:
                 return
+            if not self._check_fft_memory(jobs, rows, cols):
+                return
             self._start_pipeline(jobs, keep_entry)
+
+    # Pipeline calculations done by GeophysicalProcessor's Fourier filters,
+    # whose spectra can go to disk (fftutil.DiskSpectrum) when memory is short
+    FFT_JOB_METHODS = frozenset((
+        "procDirClean", "procRTP_E", "procDerivative", "procTiltAngle",
+        "procAnalyticSignal", "procContinuation", "procBandPass", "procFreqCut",
+        "procvInt", "procTHG", "procAppSus", "procAppDens",
+    ))
+    # folder of the disk cache for the next run's Fourier filters, None: in memory
+    _fft_disk_cache = None
+
+    def _check_fft_memory(self, jobs, rows, cols):
+        """Main thread, before the job starts: if the Fourier filters ticked
+        would need more memory than is free, warn and let the user choose
+        between the disk cache (slower), running in memory anyway, or not
+        running. Sets self._fft_disk_cache; False if the user cancelled."""
+        self._fft_disk_cache = None
+        fft_jobs = [
+            j for j in jobs
+            if j[1] in self.FFT_JOB_METHODS
+            and not (j[0] == "Continuation"
+                     and getattr(self, "cont_direction", None) == "variable")
+        ]
+        if not fft_jobs:
+            return True
+        free = available_memory()
+        if free is None:  # not known on this system: just run
+            return True
+        est = fft_memory_estimate(rows, cols, self.buffer)
+        # the results of the earlier jobs are held until the end of the run
+        kept = 8 * rows * cols * len(jobs)
+        need, need_disk = est["ram"] + kept, est["disk_ram"] + kept
+        if need <= free:
+            return True
+
+        def gb(n):
+            return f"{n / 2**30:.1f} GB"
+
+        n0, n1 = est["padded"]
+        folder = tempfile.gettempdir()
+        parent = self.iface.mainWindow()
+        box = QMessageBox(parent)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.tr("SGTool: not enough memory"))
+        box.setText(
+            self.tr("The FFT filters on {name} need about {need} of memory, "
+                    "but only {free} is free.").format(
+                name=self.localGridName, need=gb(need), free=gb(free))
+        )
+        info = self.tr(
+            "The grid is {rows} x {cols} cells, padded to {n0} x {n1} for the FFT "
+            "by the buffer of {buf} cells each side.\n\n"
+            "Use disk cache: keep the spectrum in temporary files (about {disk}) "
+            "instead of memory, using about {dram} of memory. Slower, but it "
+            "should complete.\n\n"
+            "Run in memory anyway: may fail with a memory error, or make the "
+            "computer very slow.\n\n"
+            "A smaller Max buffer also needs less memory."
+        ).format(rows=rows, cols=cols, n0=n0, n1=n1, buf=self.buffer,
+                 disk=gb(est["disk"]), dram=gb(need_disk))
+        if need_disk > free:
+            info += "\n\n" + self.tr(
+                "Even with the disk cache this is more than is free: close other "
+                "programs, or reduce the Max buffer."
+            )
+        box.setInformativeText(info)
+        disk_button = box.addButton(
+            self.tr("Use disk cache (slower)"), QMessageBox.ButtonRole.AcceptRole
+        )
+        memory_button = box.addButton(
+            self.tr("Run in memory anyway"), QMessageBox.ButtonRole.DestructiveRole
+        )
+        box.addButton(QMessageBox_Cancel)
+        box.setDefaultButton(disk_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is memory_button:
+            return True
+        if clicked is not disk_button:
+            return False
+
+        # the system's temporary folder, or one the user picks if it is short of space
+        import shutil
+
+        while shutil.disk_usage(folder).free < 1.1 * est["disk"]:
+            QMessageBox.warning(
+                parent,
+                self.tr("SGTool: not enough disk space"),
+                self.tr("The disk cache needs about {disk}, but {folder} has only "
+                        "{free} free. Choose another folder for it.").format(
+                    disk=gb(est["disk"]), folder=folder,
+                    free=gb(shutil.disk_usage(folder).free)),
+            )
+            folder = QFileDialog.getExistingDirectory(
+                parent, self.tr("Folder for the FFT disk cache"), folder
+            )
+            if not folder:
+                return False
+        self._fft_disk_cache = folder
+        self.iface.messageBar().pushMessage(
+            "SGTool",
+            self.tr("FFT filters using a disk cache in {folder} (slower)").format(folder=folder),
+            level=Qgis.MessageLevel.Info, duration=8,
+        )
+        return True
 
     # Calculations in the order they run: (flag, method, std-clip the display,
     # auto). auto=True means the method sets self.new_grid / self.suffix and
@@ -6240,6 +6348,7 @@ class SGTool:
 
         self.processor = GeophysicalProcessor(self.dx, self.dy, self.buffer)
         self.processor.cancel_check = task.check
+        self.processor.disk_cache = self._fft_disk_cache
         self.convolution = ConvolutionFilter(arr)
         task.check()
         self.SG_Util = SG_Util(arr)

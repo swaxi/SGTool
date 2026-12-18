@@ -480,6 +480,55 @@ class Grid(_Raster):
         return PowerSpectrumDock(self.values.copy(), self.name, self.dx, self.dy,
                                  np.linspace(xmin, xmax, cols), np.linspace(ymin, ymax, rows))
 
+    def form_lines(self, method="crest", callback=None, **settings):
+        """Form lines traced on the grid, as polylines (needs shapely).
+
+        method "crest": crest following along the local trend, spline-smoothed
+        (``calcs/FormLines.form_lines``; settings seed, stop, gap, gain_window,
+        orient_sigma, smooth, ridge_sigma, spacing, min_length, max_turn).
+        method "phase": crests and troughs from one local-phase image, so they never
+        cross (``calcs/PhaseFormLines.phase_form_lines``; settings wavelength, along,
+        gap, link_angle, gate_min, keep_gated, min_length, ...). Lengths and
+        settings are in cells. Returns Features with length (map units), strike,
+        straightness and the method's quality fields; save() writes
+        <grid>_formlines.shp or <grid>_phaseformlines.shp."""
+        from shapely.geometry import LineString
+
+        from .results import Features
+        from .calcs import FormLines
+
+        if method not in ("crest", "phase"):
+            raise ValueError("method must be 'crest' or 'phase'")
+        self._require_projected("Form lines")
+        cell = (abs(self.dx) + abs(self.dy)) / 2.0
+        if method == "phase":
+            from .calcs.PhaseFormLines import phase_form_lines
+            res = phase_form_lines(self.values, callback=callback, **settings)
+            groups = [("crest", res["crests"]), ("trough", res["troughs"])]
+        else:
+            groups = [("crest", FormLines.form_lines(self.values, callback=callback, **settings))]
+        geoms, f = [], {k: [] for k in ("id", "polarity", "length", "len_cells", "mean_r", "coherence",
+                                        "gap_frac", "strike", "straight")}
+        if method == "phase":
+            f.update(gate=[], flag=[])
+        for pol, lines in groups:
+            for ln in lines:
+                xs = self.gt[0] + (ln["cols"] + 0.5) * self.dx
+                ys = self.gt[3] - (ln["rows"] + 0.5) * self.dy
+                strike, straight = FormLines.line_shape(xs, ys)
+                geoms.append(LineString(np.c_[xs, ys]))
+                f["id"].append(len(geoms)); f["polarity"].append(pol)
+                f["length"].append(round(float(ln["length"] * cell), 2)); f["len_cells"].append(round(float(ln["length"]), 1))
+                f["mean_r"].append(round(float(ln["mean_r"]), 3)); f["coherence"].append(round(float(ln["coherence"]), 3))
+                f["gap_frac"].append(round(float(ln["gap_frac"]), 3))
+                f["strike"].append(round(strike, 1)); f["straight"].append(round(straight, 3))
+                if method == "phase":
+                    f["gate"].append(round(float(ln["gate"]), 3)); f["flag"].append(ln["flag"])
+        op = ("Phase form lines (local phase of the along-strike smoothed grid; crests and troughs)"
+              if method == "phase" else "Form lines (orientation-guided crest following, spline-smoothed)")
+        return Features(geoms, "LineString", f, self, op, dict(settings, method=method),
+                        suffix="_phaseformlines" if method == "phase" else "_formlines")
+
     def data_boundary(self):
         """Outline of the cells with data (holes included) as polygons (needs shapely)."""
         from shapely.geometry import MultiPolygon, Polygon

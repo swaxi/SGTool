@@ -22,6 +22,9 @@ repository=https://github.com/swaxi/SGTool
 hasProcessingProvider=no
 # Uncomment the following line and add your changelog:
 changelog=0.4.11
+      * [New Feature] Form Lines: a second method, **Phase (crests + troughs)**, traces crest and trough lines from one local-phase image (monogenic signal after smoothing along strike), so crest and trough lines never cross and beaded or fading layers stay continuous; a noise gate drops lines where the grid itself has no trend (smoothing along strike makes stripes even in noise). Saved as `<grid>_phaseformlines.shp` with polarity, gate and flag fields
+      * [Bug Fix] Form Lines (crest following): a line that came back onto its own path in noisy grids could circle for hundreds of km; it now stops there, and the backward trace avoids the forward one. Clean grids give the same lines as before
+      * [New Feature] pysgtool: `Grid.form_lines(method="crest" | "phase")` returns the lines as `Features`
       * [New Feature] Form Lines (Edge Detectors): traces smooth polylines along the crests of a grid (trend-following, spline-smoothed) to a shapefile, with settings to follow fainter features (Seed, Stop, Gap, Local gain); each line gets a mean strike and a straightness (chord / path length)
       * [GUI Modification] Edge Detectors (with Form Lines) moved from the FFT Filters+ tab to the Conv + Stats tab, below Spatial Statistics, which now sits above Domain Detection
       * [New Feature] ER Mapper grids with a projection such as NUTM29 / WGS84 (read by QGIS without an EPSG code) get the EPSG equivalent (EPSG:32629) when loaded or selected in SGTool, with a message; a UTM zone on a datum EPSG has no code for (NUTM29 / ADINDAN) gets a custom CRS (Clarke 1880, towgs84 -118,-14,218). The .ers file is unchanged and processed grids get the CRS

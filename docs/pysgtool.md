@@ -89,6 +89,7 @@ The reductions to the pole or equator need `inclination` and `declination`, and 
 | `slope(z_factor=1)` | Slope in degrees, as QGIS's Slope algorithm gives it |
 | `profile(line, spacing)` | `(distances, points, values)` along a line of `(x, y)` vertices, as the plugin samples a grid for WTMM |
 | `power_spectrum()`, `plot_power_spectrum()` | Radially averaged power spectrum |
+| `form_lines(method="crest")` | Form lines as `Features` (lines with length, strike, straightness, quality fields), `save()` to `_formlines.shp`; `method="phase"` gives crest and trough lines (`polarity`) to `_phaseformlines.shp`. Settings as in the plugin, in cells |
 | `data_boundary()` | Polygons around the data, `save()` |
 
 ## Several bands or grids

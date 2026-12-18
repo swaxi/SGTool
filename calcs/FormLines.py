@@ -146,8 +146,12 @@ def form_lines(grid, ridge_sigma=1.5, orient_sigma=5.0, seed=0.85, stop=0.55,
     turn_max = np.radians(max_turn) * step
     own_window = int(4 * spacing / step) + 1
 
-    def trace(r, c, d):
+    def trace(r, c, d, avoid=None):
+        # Stops on finished lines (occ), on cells in `avoid` (the forward half of the same line, for the backward
+        # trace) and on its own path older than own_window steps: without the last two a closed crest was circled
+        # until the step limit.
         pts, coh, weakflags, own = [], [], [], []
+        seen = {}
         weak = 0.0
         for _ in range(20000):
             t, co = tangent(r, c)
@@ -166,11 +170,16 @@ def form_lines(grid, ridge_sigma=1.5, orient_sigma=5.0, seed=0.85, stop=0.55,
                 break
             if occ[ri, ci] and (ri, ci) not in own[-own_window:]:
                 break
+            if avoid is not None and (ri, ci) in avoid:
+                break
+            if (ri, ci) in seen and seen[(ri, ci)] < len(own) - own_window:
+                break                                   # the trace has closed on itself
             weak = weak + step if _bilinear(R, r2_, c2_) < stop else 0.0
             if weak > gap:
                 break
             r, c = r2_, c2_
             pts.append((r, c)); coh.append(co); weakflags.append(weak > 0); own.append((ri, ci))
+            seen.setdefault((ri, ci), len(own) - 1)
         k = len(pts)
         while k and weakflags[k - 1]:
             k -= 1
@@ -189,7 +198,7 @@ def form_lines(grid, ridge_sigma=1.5, orient_sigma=5.0, seed=0.85, stop=0.55,
         r0, c0 = float(sr[i]), float(sc[i])
         t, _ = tangent(r0, c0)
         fw = trace(r0, c0, t)
-        bw = trace(r0, c0, -t)
+        bw = trace(r0, c0, -t, avoid={(int(round(a)), int(round(b))) for a, b in fw[0][own_window:]})
         pts = bw[0][::-1] + [(r0, c0)] + fw[0]
         coh = bw[1][::-1] + [1.0] + fw[1]
         gp = bw[2][::-1] + [False] + fw[2]

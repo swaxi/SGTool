@@ -372,7 +372,7 @@ def fft_memory_plan(name, rows, cols, buffer, results=1):
       "disk"     with a disk cache, which is slower (text says so)
       "too_big"  not at all: it would not fit even with a disk cache (text says why)
     results: how many result grids are held at once. name: the grid, for the text."""
-    from calcs.fftutil import available_memory, fft_memory_estimate
+    from calcs.fftutil import available_memory, buffer_cells, fft_memory_estimate
 
     free = available_memory()
     if free is None:  # not known on this system: just run
@@ -392,7 +392,8 @@ def fft_memory_plan(name, rows, cols, buffer, results=1):
             f"The FFT filters on {name} were not run: they need about {gb(need_disk)} of memory "
             f"even with a disk cache, and only {gb(free)} is free.\n\n"
             f"The grid is {rows} x {cols} cells, padded to {n0} x {n1} for the FFT by a buffer of "
-            f"{buffer} cells each side.\n\n"
+            f"{buffer_cells(buffer)[0]} cells above and below and {buffer_cells(buffer)[1]} left "
+            "and right.\n\n"
             "Close other programs, reduce the FFT buffer, or clip the grid to a smaller area, "
             "then try again.")
     return "disk", (f"using a disk cache, which is slower ({gb(need)} of memory needed, "
@@ -459,6 +460,16 @@ def step_record(spec_id, **values):
     for key, value in values.items():
         record.setdefault(key, value)  # extra items (such as the survey date)
     return spec["operation"], record
+
+
+def with_fft_buffer(step, text):
+    """A step from step_record with the FFT buffer it used (such as "50%") added to
+    its settings, if it is a filter that uses one."""
+    from calcs.replay import uses_fft_buffer
+
+    if step and text and uses_fft_buffer(step[0]):
+        return step[0], dict(step[1], fft_buffer=text)
+    return step
 
 
 def step_suffix(step):

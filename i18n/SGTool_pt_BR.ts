@@ -15,7 +15,7 @@
     <message><source>Select Grid</source><translation>Selecionar Grade</translation></message>
     <message><source>Load Grid</source><translation>Carregar Grade</translation></message>
     <message><source>Apply Processing</source><translation>Aplicar Processamento</translation></message>
-    <message><source>Max FFT Buffer (pixels)</source><translation>Buffer FFT Máx. (pixels)</translation></message>
+    <message><source>FFT Buffer (% of grid length)</source><translation>Buffer FFT (% do comprimento da grade)</translation></message>
     <message><source>Version</source><translation>Versão</translation></message>
     <message><source>Units</source><translation>Unidades</translation></message>
     <message><source>Grav/Mag Filters</source><translation>Filtros Grav/Mag</translation></message>
@@ -205,7 +205,8 @@ Highlights short wavelength/low amplitude features</source><translation>Controle
 Realça características de curto comprimento de onda/baixa amplitude</translation></message>
     <message><source>Window size for normalisation</source><translation>Tamanho de janela para normalização</translation></message>
     <message><source>Apply selected processing steps in parallel to selected grid</source><translation>Aplicar etapas de processamento selecionadas em paralelo à grade selecionada</translation></message>
-    <message><source>Maximum buffer to be applied to grid to reduce edge effects</source><translation>Buffer máximo a aplicar à grade para reduzir efeitos de borda</translation></message>
+    <message><source>Padding added on each side of the grid before an FFT filter, to reduce edge effects, as a percentage of the grid's length in each direction</source><translation>Margem adicionada de cada lado da grade antes de um filtro FFT, para reduzir efeitos de borda, em porcentagem do comprimento da grade em cada direção</translation></message>
+    <message><source>= {x} x {y} pixels each side</source><translation>= {x} x {y} pixels de cada lado</translation></message>
     <message><source>Total Horizontal Gradient Calculation (THG)</source><translation>Cálculo do Gradiente Horizontal Total (GHT)</translation></message>
     <message><source>Provides pop-up display of grid plus Radial Averaged Power Spectrum (needs testing!)</source><translation>Exibe a grade e o Espectro de Potência Radial Médio em janela pop-up (necessita de teste!)</translation></message>
     <message><source>Mean of values around central pixel

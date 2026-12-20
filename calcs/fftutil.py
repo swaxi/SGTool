@@ -18,6 +18,7 @@ So the results are those of the full transforms (to rounding), also for filters
 that are not Hermitian themselves (e.g. a fractional x or y derivative).
 """
 
+import math
 import os
 import shutil
 import tempfile
@@ -230,10 +231,76 @@ DISK_PER_CELL = 16  # DiskSpectrum's two files
 DISK_RAM_BLOCKS = 12 * 64 * 2**20  # DiskSpectrum's blocks while filtering
 
 
+# the FFT buffer: how far a grid is padded before a Fourier transform. A
+# percentage of the grid's length in each direction, on each side: at 50 the
+# padded grid is twice as long each way, which is as accurate as more padding,
+# and the taper to zero stays outside the data
+DEFAULT_BUFFER_PERCENT = 50.0
+MAX_BUFFER_PERCENT = 200.0
+LEGACY_BUFFER_CELLS = 5000  # before 0.4.11: the shorter side, up to this many cells
+
+
+def percent_buffer(rows, cols, percent=DEFAULT_BUFFER_PERCENT):
+    """The FFT buffer of a rows x cols grid for a percentage of its length:
+    (cells above and below, cells left and right)."""
+    percent = float(percent)
+    if not 0 < percent <= MAX_BUFFER_PERCENT:
+        raise ValueError(
+            f"The FFT buffer is a percentage of the grid's length, above 0 and up to "
+            f"{MAX_BUFFER_PERCENT:g}, not {percent:g}")
+    return int(math.ceil(rows * percent / 100.0)), int(math.ceil(cols * percent / 100.0))
+
+
+def legacy_buffer(rows, cols):
+    """The automatic FFT buffer before 0.4.11, in cells on every side: to repeat
+    the steps of grids made then."""
+    return min(rows, cols, LEGACY_BUFFER_CELLS)
+
+
+def buffer_cells(buffer):
+    """(cells above and below, cells left and right) of an FFT buffer given as
+    that pair, or as one number of cells for every side."""
+    if isinstance(buffer, (tuple, list)):
+        return int(buffer[0]), int(buffer[1])
+    return int(buffer), int(buffer)
+
+
+LEGACY_BUFFER_TEXT = f"shorter side, up to {LEGACY_BUFFER_CELLS} cells"
+
+
+def buffer_from_setting(setting, rows, cols):
+    """(buffer, text for the provenance) of a setting: None or 0 (the default
+    percentage), a percentage as text ("75%"), a number of cells for every side
+    ("100 cells" or 100), or LEGACY_BUFFER_TEXT."""
+    if setting is None or setting == "" or (not isinstance(setting, str) and setting == 0):
+        setting = f"{DEFAULT_BUFFER_PERCENT:g}%"
+    if isinstance(setting, str):
+        text = setting.strip()
+        if text == LEGACY_BUFFER_TEXT:
+            return legacy_buffer(rows, cols), text
+        if text.endswith("%"):
+            percent = float(text[:-1])
+            return percent_buffer(rows, cols, percent), f"{percent:g}%"
+        setting = float(text.replace("cells", ""))
+    if setting < 0:
+        raise ValueError("The FFT buffer can't be negative")
+    return int(setting), f"{int(setting)} cells"
+
+
+def low_latitude_buffer(buffer):
+    """The buffer low-latitude RTP uses: its operator spreads edge effects
+    further than the other filters, so it has twice the percentage (a buffer in
+    cells is used as it is)."""
+    if isinstance(buffer, (tuple, list)):
+        return 2 * int(buffer[0]), 2 * int(buffer[1])
+    return buffer
+
+
 def padded_shape(rows, cols, buffer):
-    """The size a rows x cols grid is padded to by a buffer of this many cells
-    each side (GeophysicalProcessor.optimize_grid_size)."""
-    return fast_len(rows + 2 * buffer), fast_len(cols + 2 * buffer)
+    """The size a rows x cols grid is padded to by a buffer (see buffer_cells)
+    (GeophysicalProcessor.optimize_grid_size)."""
+    pad_rows, pad_cols = buffer_cells(buffer)
+    return fast_len(rows + 2 * pad_rows), fast_len(cols + 2 * pad_cols)
 
 
 def fft_memory_estimate(rows, cols, buffer):

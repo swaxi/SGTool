@@ -25,6 +25,7 @@ from datetime import date as _date
 
 import numpy as np
 
+from .fftutil import LEGACY_BUFFER_TEXT
 from .layer_shim import LayerShim
 from .sgt_metadata import write_sgt_metadata
 from .Cooper_Cowan_rtpvariable import rtpvariable as cooper_rtpvariable
@@ -67,6 +68,13 @@ _RENAMES = {
 }
 _MIN_MAX_SPECS = ("sun_shading", "anisotropy_chain_length", "anisotropy_streamline_length")
 _IGRF_SPECS = ("reduction_to_pole", "reduction_to_equator", "reduction_to_pole_low_latitude")
+
+
+def uses_fft_buffer(operation):
+    """True if the operation (as the provenance names it) pads the grid for a
+    Fourier transform, so that the buffer it used is worth recording."""
+    spec = _SPEC_BY_ID.get(_OPERATION_TO_SPEC.get(operation))
+    return bool(spec and spec["fft"])
 
 
 class ReplayError(Exception):
@@ -173,6 +181,10 @@ def _plan_one(index, step):
         notes.append("inclination and declination recalculated from IGRF")
     if spec_id == "apparent_susceptibility":
         notes.append("field strength as recorded (not recalculated for the new grid)")
+    if spec["fft"]:
+        item["fft_buffer"] = recorded.get("FFT_BUFFER", "").strip() or LEGACY_BUFFER_TEXT
+        if item["fft_buffer"] == LEGACY_BUFFER_TEXT:  # made before 0.4.11
+            notes.append("FFT buffer as before version 0.4.11 (" + LEGACY_BUFFER_TEXT + ")")
     item.update(
         kind="filter", spec_id=spec_id, values=values, replayable=True,
         igrf=spec_id in _IGRF_SPECS,
@@ -322,7 +334,7 @@ def run_replay(
         arr, gt, projection = read_grid(current)
         values = dict(item["values"])
         record = None
-        grid = GridContext(arr, gt, shim, 0)
+        grid = GridContext(arr, gt, shim, item.get("fft_buffer"))
 
         if item["kind"] == "drtp":
             record = _replay_drtp(item, current, source_path, grid_info, when,
@@ -344,7 +356,9 @@ def run_replay(
             if result is None:
                 raise ReplayError(f"{item['operation']}: nothing was calculated")
             suffix = SUFFIXES[item["spec_id"]](values)
-            record = record or values
+            record = dict(record or values)
+            if spec["fft"]:
+                record["fft_buffer"] = grid.buffer_text
 
         if task is not None:
             task.check()

@@ -35,6 +35,8 @@ tilt.values        # the result as a numpy array
 
 Every method returns a new object and leaves its own unchanged.
 
+The Fourier filters pad the grid by 50% of its length on each side; `buffer="75%"` sets another percentage, and `buffer=500` a number of cells.
+
 A chain in memory keeps full (float64) precision, while the plugin saves each step as float32 and reads it back. One step gives the same result in both, but after several steps they can differ slightly (about 0.2% of the standard deviation in a test of three). To repeat the plugin's numbers exactly, save and re-read each step, or use `replay`.
 
 Fourier filters can also differ slightly between numpy / scipy versions, because the regional plane they remove is fitted iteratively (in a test on a small grid, reduction to the pole by up to 0.06 nT where the standard deviation was 56 nT).

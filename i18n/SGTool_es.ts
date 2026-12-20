@@ -15,7 +15,7 @@
     <message><source>Select Grid</source><translation>Seleccionar Cuadrícula</translation></message>
     <message><source>Load Grid</source><translation>Cargar Cuadrícula</translation></message>
     <message><source>Apply Processing</source><translation>Aplicar Procesamiento</translation></message>
-    <message><source>Max FFT Buffer (pixels)</source><translation>Búfer FFT máx. (píxeles)</translation></message>
+    <message><source>FFT Buffer (% of grid length)</source><translation>Búfer FFT (% de la longitud de la cuadrícula)</translation></message>
     <message><source>Version</source><translation>Versión</translation></message>
     <message><source>Units</source><translation>Unidades</translation></message>
     <message><source>Grav/Mag Filters</source><translation>Filtros Grav/Mag</translation></message>
@@ -205,7 +205,8 @@ Highlights short wavelength/low amplitude features</source><translation>Control 
 Resalta características de corta longitud de onda/baja amplitud</translation></message>
     <message><source>Window size for normalisation</source><translation>Tamaño de ventana para normalización</translation></message>
     <message><source>Apply selected processing steps in parallel to selected grid</source><translation>Aplicar pasos de procesamiento seleccionados en paralelo a la cuadrícula seleccionada</translation></message>
-    <message><source>Maximum buffer to be applied to grid to reduce edge effects</source><translation>Búfer máximo a aplicar a la cuadrícula para reducir efectos de borde</translation></message>
+    <message><source>Padding added on each side of the grid before an FFT filter, to reduce edge effects, as a percentage of the grid's length in each direction</source><translation>Relleno añadido a cada lado de la cuadrícula antes de un filtro FFT, para reducir los efectos de borde, como porcentaje de la longitud de la cuadrícula en cada dirección</translation></message>
+    <message><source>= {x} x {y} pixels each side</source><translation>= {x} x {y} píxeles a cada lado</translation></message>
     <message><source>Total Horizontal Gradient Calculation (THG)</source><translation>Cálculo del Gradiente Horizontal Total (GHT)</translation></message>
     <message><source>Provides pop-up display of grid plus Radial Averaged Power Spectrum (needs testing!)</source><translation>Muestra la cuadrícula y el Espectro de Potencia Radial Promediado en ventana emergente (¡necesita pruebas!)</translation></message>
     <message><source>Mean of values around central pixel

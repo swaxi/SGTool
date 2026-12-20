@@ -220,7 +220,7 @@ class _Raster:
         if self.geographic:
             raise ValueError(f"{what} needs a grid in a projected (metre-based) coordinate system")
 
-    def _context(self, buffer=0):
+    def _context(self, buffer=None):
         if not np.isfinite(self.values).any():
             raise ValueError("The grid has no data")
         authid = ""

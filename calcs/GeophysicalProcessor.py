@@ -21,7 +21,9 @@ from .worms.Utility import (
 )
 from .text_io import write_rows
 from .detrend import robust_plane
-from .fftutil import DiskSpectrum, RealSpectrum, fast_len
+from .fftutil import (
+    DiskSpectrum, RealSpectrum, buffer_cells, fast_len, low_latitude_buffer,
+)
 from .sgt_cancel import OperationCancelled
 
 logger = logging.getLogger(__name__)
@@ -140,17 +142,19 @@ class GeophysicalProcessor:
         Args:
             x_dim (int): Original X dimension
             y_dim (int): Original Y dimension
-            min_padding (int): Minimum required padding on each side
+            min_padding: Minimum required padding on each side, in cells, or
+                (above and below, left and right)
 
         Returns:
             dict: Contains optimal dimensions and padding information
         """
+        pad_rows, pad_cols = buffer_cells(min_padding)
         # Find optimal sizes and padding for each dimension
         optimal_x, left_x_pad, right_x_pad = self.find_optimal_fft_size(
-            x_dim, min_padding
+            x_dim, pad_cols
         )
         optimal_y, top_y_pad, bottom_y_pad = self.find_optimal_fft_size(
-            y_dim, min_padding
+            y_dim, pad_rows
         )
 
         return {
@@ -665,7 +669,8 @@ class GeophysicalProcessor:
         # a plane fitted to the gap-filled grid is removed, and passes unchanged
         filled_data, nan_mask = self.fill_nan(data)
         median, _sx, _sy = self._plane_fit(filled_data)
-        buffered_data, padding_info = self._mirror_buffer(filled_data - median, buffer_size)
+        buffered_data, padding_info = self._mirror_buffer(
+            filled_data - median, low_latitude_buffer(buffer_size))
         self._check()
         spectrum = self._spectrum(buffered_data)
         del buffered_data

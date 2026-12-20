@@ -20,6 +20,7 @@ except ImportError:  # pysgtool without GDAL: raster_io reads and writes the fil
     gdal = None
 
 from .GeophysicalProcessor import GeophysicalProcessor
+from .fftutil import buffer_from_setting
 
 
 def _calc_class(module, name):
@@ -102,13 +103,14 @@ class GridContext:
     """Everything a calculation needs about the input grid, with the
     calculation helpers created on first use."""
 
-    def __init__(self, arr, gt, layer, buffer):
+    def __init__(self, arr, gt, layer, buffer=None):
+        """buffer: the FFT buffer, as fftutil.buffer_from_setting takes it."""
         self.arr = arr
         self.gt = gt
         self.dx = abs(gt[1])
         self.dy = abs(gt[5])
         rows, cols = arr.shape
-        self.buffer = int(buffer) if buffer and buffer > 0 else min(rows, cols, 5000)
+        self.buffer, self.buffer_text = buffer_from_setting(buffer, rows, cols)
         ext = layer.extent()
         try:  # QGIS: also catches lat/long CRSs QGIS does not flag as geographic
             from ..sgt_crs import is_geographic

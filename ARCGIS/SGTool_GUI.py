@@ -41,7 +41,7 @@ from arcgis_utils import (suggest_bspline_settings, raster_to_numpy, numpy_to_ra
                           write_mrvbf_outputs, MRVBF_DEFAULTS,
                           list_point_fields, read_points_ogr, grid_points_to_file,
                           map_view_to_cells, read_attributes_ogr, read_polygon_categories,
-                          fft_memory_plan, disk_cache_shortage, unused_clip_path,
+                          fft_memory_plan, disk_cache_shortage, with_fft_buffer, unused_clip_path,
                           clip_grid_to_polygon)
 import arcgis_formlines
 from calcs.sgt_cancel import OperationCancelled
@@ -516,6 +516,7 @@ class SGToolApp(tk.Tk):
         self._status_note    = ""                  # added to the status while a job runs
         # Apply to Window's answer from _check_fft_memory, for the Apply it then starts
         self._fft_prechecked = None
+        self._fft_buffer_text = ""  # the current run's, such as "50%"
         self._apply_theme()
         self._build_top_bar()
         self.v_input.trace_add("write", lambda *_: self._update_grid_info())
@@ -686,10 +687,28 @@ class SGToolApp(tk.Tk):
         """Version, units, CRS, pixel counts and pixel size of the selected grid."""
         path = self._layer_map.get(self.v_input.get(), self.v_input.get())
         text = ""
+        self._buffer_grid = None
         if path and os.path.exists(path):
-            text = grid_info_text(raster_header_info(path))
+            info = raster_header_info(path)
+            text = grid_info_text(info)
+            if info:
+                self._buffer_grid = info["height"], info["width"]
+        self._show_buffer_cells()
         version = plugin_version()
         self.v_grid_info.set((f"Version {version}   " if version else "") + text)
+
+    def _show_buffer_cells(self):
+        """What the FFT buffer comes to, in cells, for the selected grid."""
+        if not hasattr(self, "v_buf_cells"):
+            return  # the tab is not built yet
+        text = ""
+        if self._buffer_grid:
+            try:
+                pad_rows, pad_cols = self._fft_buffer(*self._buffer_grid)
+                text = f"= {pad_cols} x {pad_rows} pixels each side"
+            except ValueError:
+                text = "(a number above 0, up to 200)"
+        self.v_buf_cells.set(text)
 
     def _on_layer_selected(self, event=None):
         sel = self._layer_combo.get()
@@ -1208,7 +1227,7 @@ class SGToolApp(tk.Tk):
         k = max(1, int(math.ceil(max(crop.shape) / self.PREVIEW_SIDE)))
         sub = block_mean(crop, k)
         ecx, ecy = cx * k, cy * k
-        buf = max(1, min(int(self.v_buf.get() or 10), *sub.shape))
+        buf = self._fft_buffer(*sub.shape)
         proc = make_processor(ecx, ecy, buf)
 
         class _Done(Exception):
@@ -1905,11 +1924,16 @@ class SGToolApp(tk.Tk):
         # ---- Buffer + Apply ----
         ba = tk.Frame(p, bg=BG)
         ba.pack(fill="x", padx=8, pady=8)
-        lbl(ba, "FFT Buffer (px):").pack(side="left")
-        self.v_buf = tk.StringVar(value="5000")
+        lbl(ba, "FFT Buffer (% of grid length):").pack(side="left")
+        self.v_buf = tk.StringVar(value="50")
         tip(entry(ba, self.v_buf, 5),
-            "Maximum buffer applied to grid to reduce edge effects (vignetting)\n"
-            "Increase for noisy or clipped-edge grids").pack(side="left", padx=4)
+            "Padding added on each side of the grid before an FFT filter, to reduce edge\n"
+            "effects, as a percentage of the grid's length in each direction (up to 200)"
+            ).pack(side="left", padx=4)
+        self.v_buf_cells = tk.StringVar(value="")  # what it comes to for the selected grid
+        tk.Label(ba, textvariable=self.v_buf_cells, bg=BG, fg="#666666", font=FONT).pack(side="left")
+        self.v_buf.trace_add("write", lambda *_: self._show_buffer_cells())
+        self._show_buffer_cells()
         self._window_btn(ba, 0).pack(side="right", padx=4)
         b_fft = btn(ba, "Apply FFT Processing", self._apply_fft, w=22)
         self._apply_btns[0] = b_fft
@@ -3231,7 +3255,8 @@ class SGToolApp(tk.Tk):
             self._check_cancel()
             out_r = self._output_path(base, step_suffix(step) or suffix, ext)
             numpy_to_raster(result, out_r, ll_x, ll_y, cx, cy, sr, nodata)
-            write_provenance(out_r, in_r, *(step or (suffix, {})))
+            write_provenance(out_r, in_r, *(with_fft_buffer(step, self._fft_buffer_text)
+                                            or (suffix, {})))
             self._record_pending(out_r)
             written.append(out_r)
             self.after(0, self._on_output_written, out_r)
@@ -3719,14 +3744,21 @@ class SGToolApp(tk.Tk):
     }
 
     def _fft_buffer(self, rows, cols):
-        """The padding each side of a rows x cols grid: its smaller dimension, up to the
-        FFT Buffer setting."""
-        return min(int(self.v_buf.get() or 10), rows, cols)
+        """The padding of a rows x cols grid, (cells above and below, cells left and right):
+        the FFT Buffer setting's percentage of its length each way."""
+        from calcs.fftutil import percent_buffer
+
+        try:
+            percent = float(self.v_buf.get())
+        except ValueError:
+            raise ValueError("The FFT Buffer must be a percentage, such as 50") from None
+        return percent_buffer(rows, cols, percent)
 
     def _fft_processor(self, arr, cx, cy, disk_cache=None):
         """(GeophysicalProcessor, buffer) for a grid. disk_cache: the folder to keep its large
         arrays in, if they do not fit in memory."""
         buf = self._fft_buffer(*arr.shape)
+        self._fft_buffer_text = f"{float(self.v_buf.get()):g}%"  # for the provenance
         proc = make_processor(cx, cy, buf)
         proc.disk_cache = disk_cache
         proc.cancel_check = self._check_cancel
@@ -3755,6 +3787,10 @@ class SGToolApp(tk.Tk):
             buf = self._fft_buffer(*size)
         except ValueError:
             return True, None  # a half-typed buffer: likewise
+        if tab == 0 and self.v_rtp.get() and self.v_rtp_type.get() == "Low-lat. RTP":
+            from calcs.fftutil import low_latitude_buffer
+
+            buf = low_latitude_buffer(buf)
         plan, text = fft_memory_plan(os.path.basename(in_r), *size, buf)
         if plan == "memory":
             return True, None
@@ -3789,7 +3825,8 @@ class SGToolApp(tk.Tk):
             out_r = self._output_path(base, suffix, ext)
             numpy_to_raster(result, out_r, ll_x, ll_y, cx, cy, sr, nodata)
             # how it was made, inside the GeoTIFF: (operation, parameters)
-            write_provenance(out_r, in_r, *(step or (suffix, {})))
+            write_provenance(out_r, in_r, *(with_fft_buffer(step, self._fft_buffer_text)
+                                            or (suffix, {})))
             self._record_pending(out_r)
             count[0] += 1
             self.after(0, self._on_output_written, out_r)
@@ -4201,7 +4238,8 @@ class SGToolApp(tk.Tk):
             out_r = self._output_path(base, suffix, ext)
             numpy_to_raster(result, out_r, ll_x, ll_y, cx, cy, sr, nodata)
             # how it was made, inside the GeoTIFF: (operation, parameters)
-            write_provenance(out_r, in_r, *(step or (suffix, {})))
+            write_provenance(out_r, in_r, *(with_fft_buffer(step, self._fft_buffer_text)
+                                            or (suffix, {})))
             self._record_pending(out_r)
             count[0] += 1
             self.after(0, self._on_output_written, out_r)

@@ -13,6 +13,9 @@ The changelog is also in `metadata.txt`, which QGIS shows in the Plugin Manager.
       * [New Feature] ER Mapper grids with a projection such as NUTM29 / WGS84 (read by QGIS without an EPSG code) get the EPSG equivalent (EPSG:32629) when loaded or selected in SGTool, with a message; a UTM zone on a datum EPSG has no code for (NUTM29 / ADINDAN) gets a custom CRS (Clarke 1880, towgs84 -118,-14,218). The .ers file is unchanged and processed grids get the CRS
       * [Bug Fix] Grids with a CRS that has no EPSG code (a custom CRS) can now be processed: outputs, worms and the IGRF calculations use its definition instead of failing
       * [New Feature] FFT filters: the memory a run needs is checked before it starts; if the grid and its buffer need more than is free, a disk cache is used (slower, but uses much less memory), with a message; if even that would not fit, a message says so and nothing is run
+      * [New Feature] FFT buffer: now a percentage of the grid's length in each direction (default 50%) instead of a maximum in pixels, so it suits long and very large grids too and uses less memory on most grids; results differ slightly from earlier versions near the grid edges. Also in Processing, pysgtool and ArcGIS Pro, where the toolbox's buffer_size is now a percentage
+      * [GUI Modification] FFT Buffer (% of grid length): the size in pixels for the selected grid is shown beside it
+      * [New Feature] Replay: the FFT buffer is recorded in each grid's history and repeated; older histories replay with the rule of their time, with the same results as before
       * [New Feature] ArcGIS Pro (GUI and toolbox): Form Lines (both methods), and the memory check of the FFT filters with its disk cache
       * [New Feature] ArcGIS Pro GUI: Clip to Polygon clips the input grid to the polygons in a file
       * [New Feature] ArcGIS Pro: ER Mapper projections (NUTM29, MGA55 ...) are identified as in QGIS

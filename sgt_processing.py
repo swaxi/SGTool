@@ -26,10 +26,12 @@ from osgeo import gdal, osr
 
 from qgis.PyQt.QtGui import QIcon
 from qgis.core import (
+    Qgis,
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingContext,
     QgsProcessingException,
+    QgsProcessingParameterDefinition,
     QgsProcessingParameterBand,
     QgsProcessingParameterBoolean,
     QgsProcessingParameterEnum,
@@ -46,6 +48,7 @@ from qgis.core import (
 from .calcs.PCAICA import PCAICA
 from .calcs import Radiometrics
 from .calcs.euler.euler_python import euler_deconv
+from .calcs.fftutil import DEFAULT_BUFFER_PERCENT, MAX_BUFFER_PERCENT
 from .calcs.layer_shim import LayerShim
 from .calcs.mba_suggest import describe as describe_mba_suggestion, suggest_mba_parameters
 from .calcs.saga_mba_gridding import mba_gridding
@@ -68,6 +71,13 @@ def _enum(owner, scoped, name):
 
 def _number_type(name):
     return _enum(QgsProcessingParameterNumber, "Type", name)
+
+
+def _hidden_flag():
+    """The flag that keeps a parameter out of the dialog."""
+    if hasattr(Qgis, "ProcessingParameterFlag"):
+        return Qgis.ProcessingParameterFlag.Hidden
+    return QgsProcessingParameterDefinition.FlagHidden
 
 
 def _point_source_type():
@@ -272,6 +282,7 @@ class RasterFilterAlgorithm(_SGToolAlgorithm):
 
     INPUT = "INPUT"
     BUFFER = "BUFFER"
+    BUFFER_PERCENT = "BUFFER_PERCENT"
     OUTPUT = "OUTPUT"
 
     def initAlgorithm(self, config=None):
@@ -280,11 +291,19 @@ class RasterFilterAlgorithm(_SGToolAlgorithm):
             _add_parameter(self, spec)
         if self.spec["fft"]:
             buf = QgsProcessingParameterNumber(
-                self.BUFFER, "FFT buffer (pixels, 0 = automatic)",
-                _number_type("Integer"), 0, False,
+                self.BUFFER_PERCENT, "FFT buffer (% of the grid's length, each side)",
+                _number_type("Double"), DEFAULT_BUFFER_PERCENT, False,
+                1, MAX_BUFFER_PERCENT,
             )
-            buf.setMinimum(0)
             self.addParameter(buf)
+            # before 0.4.11 the buffer was in pixels: not shown any more, but models
+            # and scripts that set it still get the buffer they ask for
+            old = QgsProcessingParameterNumber(
+                self.BUFFER, "FFT buffer (pixels, 0 = use the percentage)",
+                _number_type("Integer"), 0, True, 0,
+            )
+            old.setFlags(old.flags() | _hidden_flag())
+            self.addParameter(old)
         # optional, not created by default: left empty it is saved next to the
         # input with the dialog's naming (see _resolve_output)
         self.addParameter(
@@ -310,9 +329,10 @@ class RasterFilterAlgorithm(_SGToolAlgorithm):
         source_path = layer.source().split("|")[0]
         values = _read_values(self, self.spec["params"], parameters, context)
         suffix = SUFFIXES[self.spec["id"]](values)
-        buffer = (
-            self.parameterAsInt(parameters, self.BUFFER, context) if self.spec["fft"] else 0
-        )
+        buffer = None
+        if self.spec["fft"]:
+            percent = self.parameterAsDouble(parameters, self.BUFFER_PERCENT, context)
+            buffer = self.parameterAsInt(parameters, self.BUFFER, context) or f"{percent:g}%"
 
         try:
             feedback.setProgress(5)
@@ -339,7 +359,9 @@ class RasterFilterAlgorithm(_SGToolAlgorithm):
         except OperationCancelled:
             return {}
         write_sgt_metadata(
-            out_path, source_path, self.spec["operation"], values, _plugin_version()
+            out_path, source_path, self.spec["operation"],
+            dict(values, fft_buffer=grid.buffer_text) if self.spec["fft"] else values,
+            _plugin_version()
         )
         feedback.setProgress(100)
         return {self.OUTPUT: out_path}

@@ -31,10 +31,11 @@ for _p in (_SGTOOL, os.path.join(_SGTOOL, "calcs"),
 # Import utility helpers from sibling module
 sys.path.insert(0, _HERE)
 from calcs.sgt_cancel import OperationCancelled
+from calcs.fftutil import DEFAULT_BUFFER_PERCENT, low_latitude_buffer, percent_buffer
 from arcgis_utils import (
     raster_to_numpy, numpy_to_raster, run_raster_tool, make_processor, NODATA,
     write_provenance, step_record, write_mrvbf_outputs, MRVBF_DEFAULTS,
-    grid_points_to_file, fft_memory_plan, disk_cache_shortage,
+    grid_points_to_file, fft_memory_plan, disk_cache_shortage, with_fft_buffer,
 )
 
 
@@ -208,6 +209,11 @@ class _RasterTool:
                          getattr(self, "label", type(self).__name__),
                          getattr(self, "_prov_settings", {}))
 
+    def _step(self, spec_id, **values):
+        """step_record with the FFT buffer used."""
+        return with_fft_buffer(step_record(spec_id, **values),
+                               getattr(self, "_fft_buffer_text", ""))
+
     uses_fft = True  # False: a tool with a buffer that does no Fourier transform
 
     def _proc(self, cx, cy, buf):
@@ -220,6 +226,8 @@ class _RasterTool:
         if not (shape and self.uses_fft):
             return proc
         name = os.path.basename(str(getattr(self, "_prov_source", None) or "the grid"))
+        if getattr(self, "_low_latitude", False):
+            buf = low_latitude_buffer(buf)
         plan, text = fft_memory_plan(name, *shape, buf)
         if plan == "too_big":
             raise arcpy.ExecuteError(text)
@@ -240,11 +248,21 @@ class _RasterTool:
         return proc
 
     def _buffer(self, value, arr):
-        """FFT buffer in pixels, as QGIS chooses it: the smaller grid side, capped
-        at the value given (0 or blank: 5000)."""
+        """The FFT buffer of a grid, (cells above and below, cells left and right), as in
+        QGIS: value is a percentage of its length each way (0 or blank: 50)."""
         self._fft_shape = arr.shape  # for the memory check in _proc
-        cap = int(value) if value else 0
-        return min(*arr.shape, cap if cap > 0 else 5000)
+        percent = float(value) if value else DEFAULT_BUFFER_PERCENT
+        try:
+            buf = percent_buffer(*arr.shape, percent)
+        except ValueError as e:
+            raise arcpy.ExecuteError(f"{e}. (Before version 0.4.11 it was a number of pixels.)")
+        # in the provenance as the other versions record it
+        settings = dict(getattr(self, "_prov_settings", {}))
+        settings.pop("buffer_size", None)
+        if self.uses_fft:
+            settings["fft_buffer"] = self._fft_buffer_text = f"{percent:g}%"
+        self._prov_settings = settings
+        return buf
 
     @staticmethod
     def _param(name, label, dtype="GPRasterLayer",
@@ -533,7 +551,7 @@ class ReductionToPoleEquator(_RasterTool):
 
         inc   = self._param("inclination",  "Inclination (°)",  "GPDouble", default=-60.0)
         dec   = self._param("declination",  "Declination (°)",  "GPDouble", default=0.0)
-        buf   = self._param("buffer_size",  "FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False, default=0)
+        buf   = self._param("buffer_size",  "FFT Buffer (% of grid length)", "GPDouble", required=False, default=50)
         iters = self._param("iterations", "Low-latitude: iterations (0 = automatic)", "GPLong",
                             required=False, default=0)
         strp  = self._param("stripe_width", "Low-latitude: stripe suppression (°, 0 = off)",
@@ -544,6 +562,7 @@ class ReductionToPoleEquator(_RasterTool):
         in_r  = parameters[0].valueAsText
         out_r = parameters[1].valueAsText
         mode  = parameters[2].valueAsText
+        self._low_latitude = mode == "Pole (low latitude)"
         inc   = float(parameters[3].value)
         dec   = float(parameters[4].value)
         buf   = parameters[5].value
@@ -579,7 +598,7 @@ class UpwardContinuation(_RasterTool):
             self._param("in_raster",  "Input Raster"),
             self._out ("out_raster",  "Output Raster"),
             self._param("height",     "Continuation Height (map units)", "GPDouble", default=1000.0),
-            self._param("buffer_size","FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False, default=0),
+            self._param("buffer_size","FFT Buffer (% of grid length)", "GPDouble", required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -607,7 +626,7 @@ class DownwardContinuation(_RasterTool):
             self._param("in_raster",  "Input Raster"),
             self._out ("out_raster",  "Output Raster"),
             self._param("height",     "Continuation Height (map units)", "GPDouble", default=500.0),
-            self._param("buffer_size","FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False, default=0),
+            self._param("buffer_size","FFT Buffer (% of grid length)", "GPDouble", required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -818,8 +837,8 @@ class VerticalIntegration(_RasterTool):
                         required=False, default=0.0),
             self._param("min_wn",       "Min Wavenumber (stability floor)",
                         "GPDouble", required=False, default=1e-4),
-            self._param("buffer_size",  "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size",  "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -855,7 +874,7 @@ class BandPassFilter(_RasterTool):
             self._param("high_cut",    "High-cut Wavelength (map units)", "GPDouble", default=50000.0),
             self._param("high_width",  "High-transition Width (0=step)",  "GPDouble", default=0.0),
             self._param("low_width",   "Low-transition Width  (0=step)",  "GPDouble", default=0.0),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",   required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",   required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -886,7 +905,7 @@ class HighPassFilter(_RasterTool):
             self._out ("out_raster",   "Output Raster"),
             self._param("cutoff",      "Cutoff Wavelength (map units)", "GPDouble", default=10000.0),
             self._param("width",       "Transition Width (0=step)",     "GPDouble", default=0.0),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble", required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -915,7 +934,7 @@ class LowPassFilter(_RasterTool):
             self._out ("out_raster",   "Output Raster"),
             self._param("cutoff",      "Cutoff Wavelength (map units)", "GPDouble", default=10000.0),
             self._param("width",       "Transition Width (0=step)",     "GPDouble", default=0.0),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble", required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -976,8 +995,8 @@ class RemoveRegional(_RasterTool):
         order.filter.list = ["1st Order", "2nd Order"]
         order.value = "1st Order"
 
-        buf = self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                          required=False, default=0)
+        buf = self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                          required=False, default=50)
         return [in_r, out_r, order, buf]
 
     def execute(self, parameters, messages):
@@ -1023,8 +1042,8 @@ class RemoveLineNoise(_RasterTool):
                         "GPDouble", default=1.0),
             self._param("wedge",            "Wedge half-width (°)",
                         "GPDouble", default=45.0),
-            self._param("buffer_size",      "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size",      "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -1045,7 +1064,7 @@ class RemoveLineNoise(_RasterTool):
             direction_width=wedge)
         self._write(result, out_r, ll_x, ll_y, cx, cy, sr, nodata)
         # record it in the form the "apply the same steps to another grid" replay reads
-        write_provenance(str(out_r), in_r, *step_record(
+        write_provenance(str(out_r), in_r, *self._step(
             "directional_line_noise", AZIMUTH=az, LINE_SPACING_MIN=smin,
             LINE_SPACING_MAX=max(smax, smin), SCALE=scale, WEDGE=wedge,
             OUTPUT_TYPE="Corrected grid"))
@@ -1069,7 +1088,7 @@ class DirectionalButterworthFilter(_RasterTool):
             self._param("direction",      "Azimuth Direction (°, N=0)",       "GPDouble", default=0.0),
             self._param("direction_width","Direction Width (°)",              "GPDouble", default=30.0),
             self._param("order",          "Butterworth Order",                "GPLong",   default=4),
-            self._param("buffer_size",    "FFT Buffer (pixels, 0 = automatic)", "GPLong",    required=False, default=0),
+            self._param("buffer_size",    "FFT Buffer (% of grid length)", "GPDouble",    required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -1111,8 +1130,8 @@ class ComputeDerivative(_RasterTool):
         dirn.value = "z"
 
         order = self._param("order",       "Order (power)", "GPDouble", default=1.0)
-        buf   = self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                            required=False, default=0)
+        buf   = self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                            required=False, default=50)
         return [in_r, out_r, dirn, order, buf]
 
     def execute(self, parameters, messages):
@@ -1140,8 +1159,8 @@ class TotalHorizontalGradient(_RasterTool):
         return [
             self._param("in_raster",   "Input Raster"),
             self._out ("out_raster",   "Output Raster"),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -1167,8 +1186,8 @@ class TiltAngle(_RasterTool):
         return [
             self._param("in_raster",   "Input Raster"),
             self._out ("out_raster",   "Output Raster"),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -1197,8 +1216,8 @@ class NSTDFilter(_RasterTool):
             self._param("in_raster",   "Input Raster"),
             self._out ("out_raster",   "Output Raster"),
             self._param("window_size", "Window Size (pixels, odd)", "GPLong", default=5),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -1330,8 +1349,8 @@ class AnalyticSignal(_RasterTool):
         return [
             self._param("in_raster",   "Input Raster"),
             self._out ("out_raster",   "Output Raster"),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong",
-                        required=False, default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble",
+                        required=False, default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -2164,7 +2183,7 @@ class _ApparentTool(_RasterTool):
     def _write_step(self, result, in_r, out_r, ll_x, ll_y, cx, cy, sr, nodata, spec_id, values):
         _check_cancel()
         numpy_to_raster(result, str(out_r), ll_x, ll_y, cx, cy, sr, nodata)
-        write_provenance(str(out_r), in_r, *step_record(spec_id, **values))
+        write_provenance(str(out_r), in_r, *self._step(spec_id, **values))
 
 
 class ApparentSusceptibility(_ApparentTool):
@@ -2191,8 +2210,8 @@ class ApparentSusceptibility(_ApparentTool):
                         required=False, default=0.001),
             self._param("high_cut",   "High-cut Wavelength (m, 0 = 4 x cell size, -1 = none)",
                         "GPDouble", required=False, default=0.0),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False,
-                        default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble", required=False,
+                        default=50),
         ]
 
     def execute(self, parameters, messages):
@@ -2254,8 +2273,8 @@ class ApparentDensity(_ApparentTool):
                         default=2.67),
             self._param("high_cut",   "High-cut Wavelength (m, 0 = 4 x cell size, -1 = none)",
                         "GPDouble", required=False, default=0.0),
-            self._param("buffer_size", "FFT Buffer (pixels, 0 = automatic)", "GPLong", required=False,
-                        default=0),
+            self._param("buffer_size", "FFT Buffer (% of grid length)", "GPDouble", required=False,
+                        default=50),
         ]
 
     def execute(self, parameters, messages):

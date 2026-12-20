@@ -370,12 +370,18 @@ class SGToolDockWidget(QDockWidget):
         bl = QHBoxLayout(buf_row)
         bl.setContentsMargins(0, 2, 0, 0)
         bl.setSpacing(6)
-        self.label_37 = QLabel(_tr("Max FFT Buffer (pixels)"))
+        self.label_37 = QLabel(_tr("FFT Buffer (% of grid length)"))
         self.label_37.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.lineEdit_13_max_buffer = QLineEdit("5000")
-        self.lineEdit_13_max_buffer.setFixedWidth(55)
+        self.spinBox_fft_buffer = QSpinBox()
+        self.spinBox_fft_buffer.setRange(5, 200)
+        self.spinBox_fft_buffer.setSingleStep(5)
+        self.spinBox_fft_buffer.setValue(50)
+        self.spinBox_fft_buffer.setSuffix(" %")
+        self.spinBox_fft_buffer.setFixedWidth(70)
+        self.label_fft_buffer_cells = QLabel("")  # what it comes to for the selected grid
         bl.addWidget(self.label_37)
-        bl.addWidget(self.lineEdit_13_max_buffer)
+        bl.addWidget(self.spinBox_fft_buffer)
+        bl.addWidget(self.label_fft_buffer_cells)
         bl.addStretch()  # keep the row at the left of the tab
         outer.addWidget(buf_row)
 

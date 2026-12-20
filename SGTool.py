@@ -2961,12 +2961,26 @@ class SGTool:
         chk, combo = self._preview_widgets(tab)
         self._preview_timer.stop()
         self._cancel_preview_task()
-        clip = self._clip_grid_to_window(combo.currentText())
+        name = combo.currentText()
+
+        def fits(rows, cols):
+            # before the clip is written, so that a filter that can't run
+            # leaves no clip behind
+            self.buffer = self._fft_buffer(rows, cols)
+            return self._check_fft_memory(
+                [entry], rows, cols, self.tr("the map window of {name}").format(name=name)
+            )
+
+        clip = self._clip_grid_to_window(name, fits)
         if clip is None:
             return  # the reason has been shown
         combo.setLayer(clip)  # the clip is now the grid on this tab
         self._preview_keep = (entry, clip.name())
-        chk.setChecked(False)  # runs onPreviewToggled, which starts the full run
+        self._fft_prechecked = True
+        try:
+            chk.setChecked(False)  # runs onPreviewToggled, which starts the full run
+        finally:
+            self._fft_prechecked = False
 
     def discardPreview(self):
         """Switch preview off and drop the temporary layer without keeping it."""
@@ -4889,10 +4903,12 @@ class SGTool:
         self._notify(f"Clipped {name} to {polygon.name()}: {out_path}", Qgis.MessageLevel.Success, 10)
         return new_layer
 
-    def _clip_grid_to_window(self, name):
+    def _clip_grid_to_window(self, name, check=None):
         """Clip the named grid to the current map window, save it beside the
         source as <name>_clip.tif (or _clip_01 ...) and load it. Returns the new
-        layer, or None (after telling the user why) if it could not be made."""
+        layer, or None (after telling the user why) if it could not be made.
+        check(rows, cols), if given, is called with the clip's size before
+        anything is written; if it returns False, no clip is made."""
         layers = QgsProject.instance().mapLayersByName(name) if name else []
         if not layers or not isinstance(layers[0], QgsRasterLayer) or not layers[0].isValid():
             self._notify("Select a raster layer to clip first", Qgis.MessageLevel.Warning, 8)
@@ -4926,6 +4942,9 @@ class SGTool:
         if c1 - c0 < 1 or r1 - r0 < 1:
             ds = None
             self._notify("The map window does not overlap this grid", Qgis.MessageLevel.Warning, 8)
+            return None
+        if check is not None and not check(r1 - r0, c1 - c0):
+            ds = None
             return None
 
         out_name, out_path = self._clip_output_name(name, src_path)
@@ -6163,9 +6182,7 @@ class SGTool:
                 process = True
 
         if process:
-            self.buffer = min(rows, cols)
-            if self.buffer > self.to_int(self.dlg.lineEdit_13_max_buffer.text()):
-                self.buffer = self.to_int(self.dlg.lineEdit_13_max_buffer.text())
+            self.buffer = self._fft_buffer(rows, cols)
 
             self.suffix = ""
             self._grid_info = self._make_grid_info(self.layer)
@@ -6185,7 +6202,7 @@ class SGTool:
             jobs = self._prepare_jobs(jobs)
             if not jobs:
                 return
-            if not self._check_fft_memory(jobs, rows, cols):
+            if not self._fft_prechecked and not self._check_fft_memory(jobs, rows, cols):
                 return
             self._start_pipeline(jobs, keep_entry)
 
@@ -6198,12 +6215,21 @@ class SGTool:
     ))
     # folder of the disk cache for the next run's Fourier filters, None: in memory
     _fft_disk_cache = None
+    # True while Apply to Window starts its run: it has checked the memory
+    # (and set _fft_disk_cache) already, before writing the clip
+    _fft_prechecked = False
 
-    def _check_fft_memory(self, jobs, rows, cols):
+    def _fft_buffer(self, rows, cols):
+        """The padding each side of a rows x cols grid: its smaller dimension,
+        up to the Max FFT Buffer setting."""
+        return min(rows, cols, self.to_int(self.dlg.lineEdit_13_max_buffer.text()))
+
+    def _check_fft_memory(self, jobs, rows, cols, name=None):
         """Main thread, before the job starts: if the Fourier filters ticked
-        would need more memory than is free, warn and let the user choose
-        between the disk cache (slower), running in memory anyway, or not
-        running. Sets self._fft_disk_cache; False if the user cancelled."""
+        would need more memory than is free, use the disk cache (slower) and
+        say so; if even that would not fit, say so and don't run. Sets
+        self._fft_disk_cache; False if the job must not run. name: what to call
+        the grid in the message (default: the selected grid's name)."""
         self._fft_disk_cache = None
         fft_jobs = [
             j for j in jobs
@@ -6226,49 +6252,25 @@ class SGTool:
         def gb(n):
             return f"{n / 2**30:.1f} GB"
 
-        n0, n1 = est["padded"]
-        folder = tempfile.gettempdir()
         parent = self.iface.mainWindow()
-        box = QMessageBox(parent)
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle(self.tr("SGTool: not enough memory"))
-        box.setText(
-            self.tr("The FFT filters on {name} need about {need} of memory, "
-                    "but only {free} is free.").format(
-                name=self.localGridName, need=gb(need), free=gb(free))
-        )
-        info = self.tr(
-            "The grid is {rows} x {cols} cells, padded to {n0} x {n1} for the FFT "
-            "by the buffer of {buf} cells each side.\n\n"
-            "Use disk cache: keep the spectrum in temporary files (about {disk}) "
-            "instead of memory, using about {dram} of memory. Slower, but it "
-            "should complete.\n\n"
-            "Run in memory anyway: may fail with a memory error, or make the "
-            "computer very slow.\n\n"
-            "A smaller Max buffer also needs less memory."
-        ).format(rows=rows, cols=cols, n0=n0, n1=n1, buf=self.buffer,
-                 disk=gb(est["disk"]), dram=gb(need_disk))
         if need_disk > free:
-            info += "\n\n" + self.tr(
-                "Even with the disk cache this is more than is free: close other "
-                "programs, or reduce the Max buffer."
+            n0, n1 = est["padded"]
+            QMessageBox.warning(
+                parent,
+                self.tr("SGTool: not enough memory"),
+                self.tr(
+                    "The FFT filters on {name} were not run: they need about {dram} "
+                    "of memory even with a disk cache, and only {free} is free.\n\n"
+                    "The grid is {rows} x {cols} cells, padded to {n0} x {n1} for "
+                    "the FFT by a buffer of {buf} cells each side.\n\n"
+                    "Close other programs, reduce the Max FFT Buffer, or clip the "
+                    "grid to a smaller area, then try again."
+                ).format(name=name or self.localGridName, dram=gb(need_disk), free=gb(free),
+                         rows=rows, cols=cols, n0=n0, n1=n1, buf=self.buffer),
             )
-        box.setInformativeText(info)
-        disk_button = box.addButton(
-            self.tr("Use disk cache (slower)"), QMessageBox.ButtonRole.AcceptRole
-        )
-        memory_button = box.addButton(
-            self.tr("Run in memory anyway"), QMessageBox.ButtonRole.DestructiveRole
-        )
-        box.addButton(QMessageBox_Cancel)
-        box.setDefaultButton(disk_button)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is memory_button:
-            return True
-        if clicked is not disk_button:
             return False
 
+        folder = tempfile.gettempdir()
         # the system's temporary folder, or one the user picks if it is short of space
         import shutil
 
@@ -6289,8 +6291,10 @@ class SGTool:
         self._fft_disk_cache = folder
         self.iface.messageBar().pushMessage(
             "SGTool",
-            self.tr("FFT filters using a disk cache in {folder} (slower)").format(folder=folder),
-            level=Qgis.MessageLevel.Info, duration=8,
+            self.tr("Not enough free memory for the FFT filters ({need} needed, {free} "
+                    "free): using a disk cache in {folder}, which is slower").format(
+                need=gb(need), free=gb(free), folder=folder),
+            level=Qgis.MessageLevel.Info, duration=15,
         )
         return True
 

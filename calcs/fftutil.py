@@ -242,11 +242,13 @@ def fft_memory_estimate(rows, cols, buffer):
     cache (DiskSpectrum), "disk": the disk cache's files}."""
     n0, n1 = padded_shape(rows, cols, buffer)
     cells, source = n0 * n1, rows * cols
+    ram = FFT_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source
+    disk_ram = (DISK_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source
+                + DISK_RAM_BLOCKS)
     return {
         "padded": (n0, n1),
-        "ram": FFT_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source,
-        "disk_ram": DISK_RAM_PER_CELL * cells + SOURCE_RAM_PER_CELL * source
-        + DISK_RAM_BLOCKS,
+        "ram": ram,
+        "disk_ram": min(ram, disk_ram),  # a small grid doesn't fill the blocks
         "disk": DISK_PER_CELL * cells,
     }
 

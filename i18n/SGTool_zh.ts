@@ -15,7 +15,7 @@
     <message><source>Select Grid</source><translation>选择栅格</translation></message>
     <message><source>Load Grid</source><translation>加载栅格</translation></message>
     <message><source>Apply Processing</source><translation>应用处理</translation></message>
-    <message><source>Max FFT Buffer (pixels)</source><translation>最大FFT缓冲区（像素）</translation></message>
+    <message><source>FFT Buffer (% of grid length)</source><translation>FFT缓冲区（栅格长度的百分比）</translation></message>
     <message><source>Version</source><translation>版本</translation></message>
     <message><source>Units</source><translation>单位</translation></message>
     <message><source>Grav/Mag Filters</source><translation>重力/磁力滤波器</translation></message>
@@ -204,7 +204,8 @@ Highlights short wavelength/low amplitude features</source><translation>自动�
 突出显示短波长/低振幅特征</translation></message>
     <message><source>Window size for normalisation</source><translation>归一化窗口大小</translation></message>
     <message><source>Apply selected processing steps in parallel to selected grid</source><translation>对所选栅格并行应用所选处理步骤</translation></message>
-    <message><source>Maximum buffer to be applied to grid to reduce edge effects</source><translation>应用于栅格以减少边缘效应的最大缓冲区</translation></message>
+    <message><source>Padding added on each side of the grid before an FFT filter, to reduce edge effects, as a percentage of the grid's length in each direction</source><translation>FFT滤波前在栅格每侧添加的填充，以减少边缘效应，按栅格在各方向长度的百分比计算</translation></message>
+    <message><source>= {x} x {y} pixels each side</source><translation>= 每侧 {x} x {y} 像素</translation></message>
     <message><source>Total Horizontal Gradient Calculation (THG)</source><translation>总水平梯度计算（THG）</translation></message>
     <message><source>Provides pop-up display of grid plus Radial Averaged Power Spectrum (needs testing!)</source><translation>提供栅格及径向平均功率谱的弹出显示（需要测试！）</translation></message>
     <message><source>Mean of values around central pixel

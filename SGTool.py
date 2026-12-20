@@ -129,7 +129,9 @@ from .resources import *
 # Import the code for the DockWidget
 from .SGTool_dockwidget import SGToolDockWidget
 from .calcs.GeophysicalProcessor import GeophysicalProcessor
-from .calcs.fftutil import available_memory, fft_memory_estimate
+from .calcs.fftutil import (
+    available_memory, fft_memory_estimate, low_latitude_buffer, percent_buffer,
+)
 from .calcs.Cooper_Cowan_rtpvariable import rtpvariable as cooper_rtpvariable
 from .calcs.geosoft_grid_parser import *
 from .calcs.PSplot import PowerSpectrumDock
@@ -172,6 +174,7 @@ from .calcs.workflow import history_steps
 from .sgt_workflow import (
     plan_steps, run_replay, output_paths, uniform_field, check_igrf_possible,
 )
+from .calcs.replay import uses_fft_buffer
 from .sgt_replay_dialog import ReplayDialog
 from .calcs.sgt_cancel import OperationCancelled
 from .calcs.layer_shim import LayerShim
@@ -617,9 +620,9 @@ class SGTool:
         self.dlg.pushButton_3_applyProcessing_Conv.setToolTip(
             self.tr("Apply selected processing steps in parallel to selected grid")
         )
-        self.dlg.lineEdit_13_max_buffer.setToolTip(
-            self.tr("Maximum buffer to be applied to grid to reduce edge effects")
-        )
+        self.dlg.spinBox_fft_buffer.setToolTip(self.tr(
+            "Padding added on each side of the grid before an FFT filter, to reduce edge "
+            "effects, as a percentage of the grid's length in each direction"))
         self.dlg.checkBox_11_tot_hz_grad.setToolTip(
             self.tr("Total Horizontal Gradient Calculation (THG)")
         )
@@ -2079,6 +2082,14 @@ class SGTool:
             )
 
     def _filter_metadata(self, suffix):
+        """(operation, parameters) for the filter that produced `suffix`, with the
+        FFT buffer it used if it is an FFT filter."""
+        operation, params = self._filter_settings(suffix)
+        if self._fft_buffer_text and uses_fft_buffer(operation):
+            params = dict(params, fft_buffer=self._fft_buffer_text)
+        return operation, params
+
+    def _filter_settings(self, suffix):
         """(operation, parameters) for the filter that produced `suffix`.
 
         Read from the parameters parseParams() stored when processing started.
@@ -3149,10 +3160,7 @@ class SGTool:
         runner._results = []  # the preview shows one grid, nothing is written
         runner._pending_messages = []
         runner._task_ref = None
-        buffer = min(arr.shape)
-        max_buf = self.to_int(self.dlg.lineEdit_13_max_buffer.text())
-        if buffer > max_buf:
-            buffer = max_buf
+        buffer = runner._fft_buffer(*arr.shape)
         runner.raster_array = arr
         runner.dx, runner.dy, runner.buffer = dx, dy, buffer
         runner.processor = GeophysicalProcessor(dx, dy, buffer)
@@ -6183,6 +6191,8 @@ class SGTool:
 
         if process:
             self.buffer = self._fft_buffer(rows, cols)
+            # for the provenance: the setting may be changed while the filters run
+            self._fft_buffer_text = f"{self.dlg.spinBox_fft_buffer.value()}%"
 
             self.suffix = ""
             self._grid_info = self._make_grid_info(self.layer)
@@ -6219,11 +6229,24 @@ class SGTool:
     # True while Apply to Window starts its run: it has checked the memory
     # (and set _fft_disk_cache) already, before writing the clip
     _fft_prechecked = False
+    # the FFT buffer setting of the current run, e.g. "50%"
+    _fft_buffer_text = ""
+    # (rows, cols) of the grid last selected, None: no grid
+    _buffer_grid = None
 
     def _fft_buffer(self, rows, cols):
-        """The padding each side of a rows x cols grid: its smaller dimension,
-        up to the Max FFT Buffer setting."""
-        return min(rows, cols, self.to_int(self.dlg.lineEdit_13_max_buffer.text()))
+        """The padding of a rows x cols grid, (cells above and below, cells left
+        and right): the FFT Buffer setting's percentage of its length each way."""
+        return percent_buffer(rows, cols, self.dlg.spinBox_fft_buffer.value())
+
+    def _show_buffer_cells(self, *_args):
+        """What the FFT buffer comes to, in cells, for the grid last selected."""
+        text = ""
+        if self._buffer_grid:
+            rows, cols = self._buffer_grid
+            pad_rows, pad_cols = self._fft_buffer(rows, cols)
+            text = self.tr("= {x} x {y} pixels each side").format(x=pad_cols, y=pad_rows)
+        self.dlg.label_fft_buffer_cells.setText(text)
 
     def _check_fft_memory(self, jobs, rows, cols, name=None):
         """Main thread, before the job starts: if the Fourier filters ticked
@@ -6243,7 +6266,10 @@ class SGTool:
         free = available_memory()
         if free is None:  # not known on this system: just run
             return True
-        est = fft_memory_estimate(rows, cols, self.buffer)
+        buffer = self.buffer
+        if any(j[0] == "RTE_P" for j in fft_jobs) and self.RTE_P_type == "Low-lat. RTP":
+            buffer = low_latitude_buffer(buffer)
+        est = fft_memory_estimate(rows, cols, buffer)
         # the results of the earlier jobs are held until the end of the run
         kept = 8 * rows * cols * len(jobs)
         need, need_disk = est["ram"] + kept, est["disk_ram"] + kept
@@ -6263,11 +6289,11 @@ class SGTool:
                     "The FFT filters on {name} were not run: they need about {dram} "
                     "of memory even with a disk cache, and only {free} is free.\n\n"
                     "The grid is {rows} x {cols} cells, padded to {n0} x {n1} for "
-                    "the FFT by a buffer of {buf} cells each side.\n\n"
-                    "Close other programs, reduce the Max FFT Buffer, or clip the "
+                    "the FFT by a buffer of {by} cells above and below and {bx} left and right.\n\n"
+                    "Close other programs, reduce the FFT Buffer, or clip the "
                     "grid to a smaller area, then try again."
                 ).format(name=name or self.localGridName, dram=gb(need_disk), free=gb(free),
-                         rows=rows, cols=cols, n0=n0, n1=n1, buf=self.buffer),
+                         rows=rows, cols=cols, n0=n0, n1=n1, by=buffer[0], bx=buffer[1]),
             )
             return False
 
@@ -7776,11 +7802,15 @@ class SGTool:
                 return
         for label in self.dlg._info_labels:
             label.setText(self.tr("Units"))
+        self._buffer_grid = None
+        self._show_buffer_cells()
 
     def _show_grid_info(self, layer):
         text = self._grid_info_text(layer)
         for label in self.dlg._info_labels:  # the row at the bottom of each tab
             label.setText(text)
+        self._buffer_grid = (layer.height(), layer.width())
+        self._show_buffer_cells()
 
     def update_paths_utils(self):
         """
@@ -8256,6 +8286,7 @@ class SGTool:
             self.dlg.comboBox_2_FreqCutType.currentTextChanged.connect(
                 lambda: self.update_checkbox(self.dlg.checkBox_10_freqCut)
             )
+            self.dlg.spinBox_fft_buffer.valueChanged.connect(self._show_buffer_cells)
             self.dlg.lineEdit_13_agc_window.textChanged.connect(
                 lambda: self.update_checkbox(self.dlg.checkBox_11_1vd_agc)
             )

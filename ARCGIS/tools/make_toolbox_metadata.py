@@ -37,9 +37,10 @@ TOOLBOX_SUMMARY = (
 # shared parameter text
 IN_RASTER = "Grid to process (a single-band raster; no-data cells are left as no-data in the result)."
 OUT_RASTER = "Output raster (GeoTIFF), with the input's extent, cell size and coordinate system."
-BUFFER = ("FFT buffer in pixels added around the grid before the Fourier transform, to reduce edge "
-          "effects. 0 (the default) chooses it as in QGIS: the shorter side of the grid, up to 5000. "
-          "A value greater than 0 is used as that upper limit instead.")
+BUFFER = ("Padding added on each side of the grid before the Fourier transform, to reduce edge effects, "
+          "as a percentage of the grid's length in each direction (up to 200). 0 or blank: 50, which doubles "
+          "the length each way. Low-latitude RTP uses twice the percentage. Before version 0.4.11 this "
+          "was a number of pixels.")
 MAG_NOTE = "Best applied to a magnetic grid that has been reduced to the pole (RTP) or the equator (RTE)."
 
 TOOLS = {

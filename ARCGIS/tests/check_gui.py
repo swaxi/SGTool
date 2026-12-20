@@ -421,7 +421,7 @@ res = app._compute_preview(0, pv, (20.0, 30.0, 70.0, 80.0))
 from calcs.GeophysicalProcessor import GeophysicalProcessor
 arr_pv = au.raster_to_numpy(pv)[0]
 crop = arr_pv[30:80, 20:70]
-buf_ = min(int(app.v_buf.get() or 10), 50, 50)   # the GUI's FFT buffer, limited by the 50-cell crop
+buf_ = (25, 25)   # the GUI's FFT buffer: 50% of the 50-cell crop
 expect = GeophysicalProcessor(100.0, 100.0, buf_).compute_derivative(crop, direction="z", order=1.0, buffer_size=buf_)
 check("view preview covers the view box", res["box"] == (20, 30, 70, 80) and res["filtered"].shape == (50, 50), (res["box"], res["filtered"].shape))
 check("view preview is the filter of that crop at full detail", np.allclose(res["filtered"], expect, equal_nan=True, atol=1e-6))
@@ -1120,6 +1120,23 @@ check("NUTM29 on Adindan, which has no EPSG code, gets the West African datum sh
 shim, crs_ = au.worms_reference(adi)
 check("worms take a grid without an EPSG code", shim.crs().authid() == inf["wkt"] == crs_)
 
+# ---- the FFT buffer: a percentage, shown in cells for the selected grid
+app.v_input.set(stripes)
+check("the FFT buffer is 50% each way and its size is shown", app.v_buf_cells.get() == "= 60 x 45 pixels each side",
+      app.v_buf_cells.get())
+app.v_buf.set("100")
+check("... updated with the percentage", app.v_buf_cells.get() == "= 120 x 90 pixels each side", app.v_buf_cells.get())
+app.v_buf.set("5000")
+check("... and it says what it takes when it is not valid", "up to 200" in app.v_buf_cells.get(), app.v_buf_cells.get())
+app.v_buf.set("50"); app.v_input.set(pv)
+check("... and updated when another grid is selected", app.v_buf_cells.get() == "= 50 x 50 pixels each side",
+      app.v_buf_cells.get())
+check("FFT steps record it, others do not",
+      au.with_fft_buffer(au.step_record("tilt_angle"), "50%")[1].get("fft_buffer") == "50%"
+      and "fft_buffer" not in au.with_fft_buffer(au.step_record("mean_filter", SIZE=3), "50%")[1])
+from calcs.sgt_metadata import read_sgt_metadata as _rm, sgt_metadata_xml_text as _xt
+check("the grid Apply wrote has it in its history", "50%" in _xt(_rm(os.path.join(DATA, "prevsrc_d1z.tif"))))
+
 # ---- the memory check of the FFT filters
 import calcs.fftutil as FU
 _free, _warn, _run = FU.available_memory, G.messagebox.showwarning, app._run_in_thread
@@ -1130,7 +1147,7 @@ _prechecked_clips = lambda: [f for f in os.listdir(DATA) if f.startswith("stripe
 try:
     app.nb.select(0); app.update()
     app.v_input.set(stripes); app.v_deriv.set(True)
-    est = FU.fft_memory_estimate(90, 120, 90)
+    est = FU.fft_memory_estimate(90, 120, (45, 60))
     kept = 8 * 90 * 120
     FU.available_memory = lambda: 10 * est["ram"] + kept
     app._apply_fft()
@@ -1164,7 +1181,7 @@ try:
     app._apply_to_window(0)
     check("Apply to Window: too big leaves no clip behind",
           len(warned) == 3 and _prechecked_clips() == ["stripes_clip.tif"], (len(warned), _prechecked_clips()))
-    e60 = real(60, 60, 60)
+    e60 = real(60, 60, (30, 30))
     FU.available_memory = lambda: e60["ram"] / 2 + 8 * 3600
     app.v_preview.set(True); app._preview_tab = 0
     app._apply_to_window(0)

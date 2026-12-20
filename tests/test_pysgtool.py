@@ -791,6 +791,43 @@ def test_replay(tmp_path):
         sg.replay(tmp_path / "a.tif", tmp_path / "b.tif")
 
 
+def test_fft_buffer():
+    g = make(shape=(60, 110))
+    assert g._context().buffer == (30, 55) == g._context("50%").buffer == g._context(0).buffer
+    assert g._context(40).buffer == 40
+    d = g.derivative("z", 1)
+    np.testing.assert_array_equal(d.values, g.derivative("z", 1, buffer="50%").values)
+    assert not np.array_equal(d.values, g.derivative("z", 1, buffer="100%").values, equal_nan=True)
+    for bad in ("0%", "500%", -3):
+        with pytest.raises(ValueError):
+            g.derivative("z", 1, buffer=bad)
+
+
+@needs_io
+@needs_crs
+@pytest.mark.parametrize("buffer, recorded", [
+    ("75%", "75%"), (33, "33 cells"), (None, "shorter side, up to 5000 cells")])
+def test_replay_fft_buffer(tmp_path, monkeypatch, buffer, recorded):
+    """A replay uses the buffer recorded, or the rule of its time for a history without one."""
+    from pysgtool.calcs import replay
+    from pysgtool.calcs.sgt_metadata import read_sgt_metadata, sgt_metadata_xml_text
+
+    make(shape=(60, 110)).save(tmp_path / "a.tif")
+    make(shape=(70, 100), seed=7).save(tmp_path / "b.tif")
+    a = sg.read(tmp_path / "a.tif")
+    out = a.derivative("z", 1, buffer=buffer or "50%").save()
+    if buffer is None:  # as a grid made before 0.4.11
+        real = replay.plan_steps
+        monkeypatch.setattr(replay, "plan_steps", lambda steps: real(
+            [dict(s, parameters={k: v for k, v in s["parameters"].items() if k != "fft_buffer"})
+             for s in steps]))
+    r = sg.replay(out.path, tmp_path / "b.tif")
+    b = sg.read(tmp_path / "b.tif")
+    want = b.derivative("z", 1, buffer=buffer or 70)
+    np.testing.assert_array_equal(sg.read(r["final"]).values, want.values.astype(np.float32))
+    assert recorded in sgt_metadata_xml_text(read_sgt_metadata(r["final"]))
+
+
 # ---------------------------------------------------------------- the package
 def test_imports_are_light():
     """Importing pysgtool loads no GUI, GDAL binding, plotting or optional package."""

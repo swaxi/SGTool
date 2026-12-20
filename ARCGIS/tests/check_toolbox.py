@@ -337,9 +337,17 @@ for method_, polarity_ in (("Crest following", False), ("Phase (crests + troughs
 import arcpy
 import calcs.fftutil as FU
 _free, _est = FU.available_memory, FU.fft_memory_estimate
-e_ = _est(120, 120, 120)
+e_ = _est(120, 120, (60, 60))
 a_out = os.path.join(DATA, "thg_mem.tif"); b_out = os.path.join(DATA, "thg_disk.tif")
 m = run(mod.TotalHorizontalGradient, {"in_raster": src, "out_raster": a_out})
+from calcs.sgt_metadata import read_sgt_metadata, sgt_metadata_xml_text
+text_ = sgt_metadata_xml_text(read_sgt_metadata(a_out))
+check("the FFT buffer is recorded as a percentage", "fft_buffer" in text_ and "50%" in text_ and "buffer_size" not in text_, text_)
+try:
+    run(mod.TotalHorizontalGradient, {"in_raster": src, "out_raster": os.path.join(DATA, "no0.tif"), "buffer_size": 1000}); why = ""
+except arcpy.ExecuteError as e:
+    why = str(e)
+check("an FFT buffer in pixels, as before 0.4.11, is refused", "percentage" in why and "pixels" in why, why)
 FU.fft_memory_estimate = lambda *a: dict(_est(*a), disk_ram=_est(*a)["ram"] / 4)
 FU.available_memory = lambda: e_["ram"] / 2 + 8 * 14400
 try:

@@ -76,7 +76,7 @@ def _method(spec):
     if from_field:
         parameters.append(P("date", P.KEYWORD_ONLY, default=None))
     if spec["fft"]:
-        parameters.append(P("buffer", P.KEYWORD_ONLY, default=0))
+        parameters.append(P("buffer", P.KEYWORD_ONLY, default="50%"))
     signature = inspect.Signature([P("self", P.POSITIONAL_OR_KEYWORD)] + parameters)
 
     def method(self, *args, **kwargs):
@@ -89,9 +89,12 @@ def _method(spec):
             for p in spec["params"]
         }
         extra = _fill_from_field(self, spec, values, given["date"]) if from_field else {}
-        result = spec["compute"](self._context(given.get("buffer", 0)), values)
+        context = self._context(given.get("buffer"))
+        result = spec["compute"](context, values)
         if result is None:
             raise ValueError("Nothing was calculated for these settings")
+        if spec["fft"]:
+            extra["fft_buffer"] = context.buffer_text
         return self._derive(np.asarray(result), spec["operation"], dict(values, **extra),
                             SUFFIXES[spec["id"]](values))
 
@@ -104,7 +107,8 @@ def _method(spec):
     if from_field:
         lines.append("date: survey date, to take what is not given above from the IGRF")
     if spec["fft"]:
-        lines.append("buffer: padding in cells for the Fourier transform (0 = automatic)")
+        lines.append("buffer: padding on each side for the Fourier transform, as a percentage of the "
+                     "grid's length in each direction ('50%') or a number of cells (0 = 50%)")
     method.__name__ = spec["id"]
     method.__qualname__ = f"Grid.{spec['id']}"
     method.__doc__ = "\n".join(lines)

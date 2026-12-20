@@ -716,19 +716,19 @@ check("tabs in the new order",
       ["FFT Filters+", "Conv + Stats", "Multiband", "Grid + Wavelets", "Petrophys", "Utils", "Help"],
       [app.nb.tab(i, "text") for i in range(app.nb.index("end"))])
 
-# edge detectors (FFT Filters+ tab), drawn without smoothing
-app.nb.select(0); app.update()
+# edge detectors (Conv + Stats tab), drawn without smoothing
+app.nb.select(1); app.update()
 app.v_input.set(pv)
 for name in ("v_nstd", "v_nav"):
     getattr(app, name).set(True)
-    res = app._compute_preview(0, pv, (0, 0, 100, 100))
+    res = app._compute_preview(1, pv, (0, 0, 100, 100))
     check(f"{name[2:]} previews, unsmoothed",
           np.isfinite(res["filtered"]).any() and res["smooth"] is False and res["mode"] == "grey",
           res["text"])
     getattr(app, name).set(False)
 from calcs.EdgeFilters import nstd as _nstd, nav_edge as _nav
 app.v_nav.set(True); app.v_nav_win.set("7"); app.v_nav_cof.set("2")
-app._do_apply_fft(pv)
+app._do_apply_conv_stats(pv)
 pump(0.3)
 out_nav = os.path.join(DATA, "prevsrc_NAV.tif")
 check("NAV-Edge Apply writes <grid>_NAV.tif matching the calculation",
@@ -818,20 +818,20 @@ check("K and eU on the same band is refused", same is not None and "same band" i
 app.v_input.set(pv)
 app.v_replace.set(False)
 app.v_nstd.set(True)
-app._do_apply_fft(pv); pump(0.3)
+app._do_apply_conv_stats(pv); pump(0.3)
 app.v_nstd.set(True)
-app._do_apply_fft(pv); pump(0.3)
+app._do_apply_conv_stats(pv); pump(0.3)
 check("Replace existing layer off: a second run is saved as _NSTD_1",
       os.path.exists(os.path.join(DATA, "prevsrc_NSTD.tif"))
       and os.path.exists(os.path.join(DATA, "prevsrc_NSTD_1.tif")))
 app.v_replace.set(True)
 app.v_nstd.set(True)
-app._do_apply_fft(pv); pump(0.3)
+app._do_apply_conv_stats(pv); pump(0.3)
 check("Replace existing layer on: no _NSTD_2", not os.path.exists(os.path.join(DATA, "prevsrc_NSTD_2.tif")))
 check("Replace existing layer is remembered", G._load_settings().get("replace_existing") is True)
 
 # collapsible groups
-sec = next(w for w in app._tab_frames[0].inner.winfo_children()
+sec = next(w for w in app._tab_frames[1].inner.winfo_children()
            if isinstance(w, G.CollapsibleSection) and w._text == "Edge Detectors")
 rows_before = [c for c in sec.winfo_children() if c.winfo_manager()]
 sec.toggle(); app.update()
@@ -975,6 +975,216 @@ G.SGToolApp._ctrl_really_down = _really
 from sgt_reference import HINT
 check("its tooltip ends with the hint", cb._sgt_tip.text.endswith(HINT), cb._sgt_tip.text[-60:])
 webbrowser.open = _wb_open
+
+# ---- Form Lines (Conv + Stats tab), both methods
+import arcgis_formlines as FL
+from osgeo import ogr
+stripes = os.path.join(DATA, "stripes.tif")
+yy, xx = np.mgrid[0:90, 0:120]
+wave = np.cos(2 * np.pi * (xx + 0.3 * yy) / 10.0).astype("float32")
+
+
+def make_grid(path, data, x0=500000.0, y0=6900000.0, cell=100.0, epsg=28350, nodata=None):
+    ds = gdal.GetDriverByName("GTiff").Create(path, data.shape[1], data.shape[0], 1, gdal.GDT_Float32)
+    ds.SetGeoTransform([x0, cell, 0, y0, 0, -cell])
+    ref = osr.SpatialReference(); ref.ImportFromEPSG(epsg); ds.SetProjection(ref.ExportToWkt())
+    if nodata is not None:
+        ds.GetRasterBand(1).SetNoDataValue(nodata)
+    ds.GetRasterBand(1).WriteArray(data); ds = None
+
+
+make_grid(stripes, wave)
+app.nb.select(1); app.update()
+app.v_input.set(stripes)
+app._do_form_lines(stripes, *app._form_line_settings()); pump(0.3)
+shp = os.path.join(DATA, "stripes_formlines.shp")
+ds = ogr.Open(shp)
+lay = ds.GetLayer() if ds else None
+strikes = [f.GetField("strike") for f in lay] if lay else []
+check("form lines are traced and saved as a shapefile with their strike",
+      len(strikes) >= 5 and abs(np.median(strikes) - (180 - np.degrees(np.arctan(0.3)))) < 5
+      or abs(np.median(strikes or [999]) - np.degrees(np.arctan(0.3))) < 5, strikes[:5])
+check("... in the grid's coordinate system", lay is not None and "50" in lay.GetSpatialRef().GetName(),
+      lay and lay.GetSpatialRef().GetName())
+if lay:
+    lay.ResetReading()
+    first_ = lay.GetNextFeature()  # (kept: it owns the geometry)
+    g0 = first_.GetGeometryRef()
+    col = (np.array([g0.GetX(i) for i in range(g0.GetPointCount())]) - 500000) / 100 - 0.5
+    row = (6900000 - np.array([g0.GetY(i) for i in range(g0.GetPointCount())])) / 100 - 0.5
+    on_crest = np.cos(2 * np.pi * (col + 0.3 * row) / 10.0)
+    check("... and lies on a crest of the grid", on_crest.min() > 0.8, on_crest.min())
+ds = lay = first_ = g0 = None
+with open(app._pending_file) as f:
+    check("... and waits to be added to the map", shp in json.load(f))
+app._do_form_lines(stripes, *app._form_line_settings())
+check("a second run is numbered, not overwritten", os.path.exists(os.path.join(DATA, "stripes_formlines_1.shp")))
+app.v_fl_method.set(FL.METHODS[1])
+app._fl_vars[FL.METHODS[1]]["wavelength"].set("10"); app.update()
+phase_, set_ = app._form_line_settings()
+check("the phase method has its own settings", phase_ and set_["wavelength"] == 10 and "seed" not in set_, set_)
+app._do_form_lines(stripes, phase_, set_); pump(0.3)
+ds = ogr.Open(os.path.join(DATA, "stripes_phaseformlines.shp"))
+kinds = {f.GetField("polarity") for f in ds.GetLayer()} if ds else set()
+ds = None
+check("the phase method saves crest and trough lines", kinds == {"crest", "trough"}, kinds)
+app.v_fl_method.set(FL.METHODS[0])
+app._fl_vars[FL.METHODS[0]]["stop"].set("0.95")
+try:
+    app._form_line_settings(); why = ""
+except ValueError as e:
+    why = str(e)
+check("Stop larger than Seed is refused", "Stop must not be larger" in why, why)
+app._fl_vars[FL.METHODS[0]]["stop"].set("0.55")
+
+# ---- clip to a polygon file, in another coordinate system
+poly = os.path.join(DATA, "clip_area.shp")
+ll = osr.SpatialReference(); ll.ImportFromEPSG(4326); ll.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+mga = osr.SpatialReference(); mga.ImportFromEPSG(28350); mga.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+tri = ogr.CreateGeometryFromWkt("POLYGON((502030 6898970,506030 6898970,502030 6894970,502030 6898970))")
+tri.Transform(osr.CoordinateTransformation(mga, ll))
+ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(poly)
+lay = ds.CreateLayer("clip_area", ll, ogr.wkbPolygon)
+ft = ogr.Feature(lay.GetLayerDefn()); ft.SetGeometry(tri); lay.CreateFeature(ft)
+ft = lay = ds = None
+app._do_clip_to_polygon(stripes, poly); pump(0.3)
+clipped = os.path.join(DATA, "stripes_clip.tif")
+ds = gdal.Open(clipped)
+check("Clip to Polygon writes <grid>_clip.tif", ds is not None)
+if ds is not None:
+    gt = ds.GetGeoTransform(); cut = ds.ReadAsArray(); nd = ds.GetRasterBand(1).GetNoDataValue(); ds = None
+    check("... cut on the grid's cell edges to the polygon's extent",
+          gt[0] == 502000 and gt[3] == 6899000 and cut.shape == (41, 41), (gt, cut.shape))
+    check("... values unchanged inside, no data outside",
+          nd == -9999 and cut[-1, -1] == -9999
+          and np.array_equal(cut[cut != nd], wave[10:51, 20:61][cut != nd])
+          and 0.4 < (cut != nd).mean() < 0.6, (nd, (cut != nd).mean()))
+far = os.path.join(DATA, "far.tif")
+make_grid(far, wave, x0=700000.0)
+try:
+    au.clip_grid_to_polygon(far, poly, os.path.join(DATA, "far_clip.tif")); why = ""
+except ValueError as e:
+    why = str(e)
+check("a polygon off the grid is refused and leaves no file",
+      "do not overlap" in why and not os.path.exists(os.path.join(DATA, "far_clip.tif")), why)
+
+# ---- ER Mapper projections
+def make_ers(name, projection, datum):
+    wave.tofile(os.path.join(DATA, name))
+    path = os.path.join(DATA, name + ".ers")
+    with open(path, "w") as f:
+        f.write(f"""DatasetHeader Begin
+\tVersion\t= "6.0"
+\tDataSetType\t= ERStorage
+\tDataType\t= Raster
+\tByteOrder\t= LSBFirst
+\tCoordinateSpace Begin
+\t\tDatum\t= "{datum}"
+\t\tProjection\t= "{projection}"
+\t\tCoordinateType\t= EN
+\t\tUnits\t= "METERS"
+\t\tRotation\t= 0:0:0.0
+\tCoordinateSpace End
+\tRasterInfo Begin
+\t\tCellType\t= IEEE4ByteReal
+\t\tNullCellValue\t= -9999
+\t\tCellInfo Begin
+\t\t\tXdimension\t= 100
+\t\t\tYdimension\t= 100
+\t\tCellInfo End
+\t\tNrOfLines\t= 90
+\t\tNrOfCellsPerLine\t= 120
+\t\tRegistrationCoord Begin
+\t\t\tEastings\t= 500000
+\t\t\tNorthings\t= 1500000
+\t\tRegistrationCoord End
+\t\tNrOfBands\t= 1
+\tRasterInfo End
+DatasetHeader End
+""")
+    return path
+
+
+ers = make_ers("mga", "MGA55", "GDA94")
+check("an ER Mapper MGA55 grid is EPSG:28355", au.raster_header_info(ers)["authid"] == "EPSG:28355",
+      au.raster_header_info(ers)["authid"])
+a_, nd_, lx_, ly_, cx_, cy_, sr_ = au.raster_to_numpy(ers)
+out_ers = os.path.join(DATA, "mga_out.tif")
+au.numpy_to_raster(a_, out_ers, lx_, ly_, cx_, cy_, sr_, nd_)
+ref = au.raster_header_info(out_ers)
+check("... and so are the grids made from it", ref["authid"] == "EPSG:28355" and ref["crs_name"].startswith("GDA94"), ref)
+adi = make_ers("adindan", "NUTM29", "ADINDAN")
+inf = au.raster_header_info(adi)
+check("NUTM29 on Adindan, which has no EPSG code, gets the West African datum shift",
+      not inf["authid"] and "Burkina" in inf["wkt"], (inf["authid"], inf["wkt"][:150]))
+shim, crs_ = au.worms_reference(adi)
+check("worms take a grid without an EPSG code", shim.crs().authid() == inf["wkt"] == crs_)
+
+# ---- the memory check of the FFT filters
+import calcs.fftutil as FU
+_free, _warn, _run = FU.available_memory, G.messagebox.showwarning, app._run_in_thread
+warned, started = [], []
+G.messagebox.showwarning = lambda t, m, **k: warned.append((t, m))
+app._run_in_thread = lambda func, *args: started.append((func.__name__, args))
+_prechecked_clips = lambda: [f for f in os.listdir(DATA) if f.startswith("stripes_clip")]
+try:
+    app.nb.select(0); app.update()
+    app.v_input.set(stripes); app.v_deriv.set(True)
+    est = FU.fft_memory_estimate(90, 120, 90)
+    kept = 8 * 90 * 120
+    FU.available_memory = lambda: 10 * est["ram"] + kept
+    app._apply_fft()
+    check("enough memory: runs in memory", started[-1] == ("_do_apply_fft", (stripes, None)), started)
+    real = FU.fft_memory_estimate
+    FU.fft_memory_estimate = lambda *a: dict(real(*a), disk_ram=real(*a)["ram"] / 4)
+    FU.available_memory = lambda: est["ram"] / 2 + kept
+    app._apply_fft()
+    check("not enough: uses a disk cache and the status says so",
+          started[-1] == ("_do_apply_fft", (stripes, tempfile.gettempdir())) and not warned
+          and "disk cache" in app.v_status.get(), (started[-1], warned, app.v_status.get()))
+    n = len(started)
+    FU.available_memory = lambda: 1000
+    app._apply_fft()
+    check("too big even for that: a message, and nothing runs",
+          len(started) == n and len(warned) == 1 and "even with a disk cache" in warned[0][1], warned)
+    app.v_deriv.set(False); app.v_remigrf.set(True)
+    app._apply_fft()
+    check("a calculation that is not an FFT filter is not checked", len(started) == n + 1)
+    app.v_remigrf.set(False)
+    app.nb.select(1); app.v_nstd.set(True)
+    app._apply_conv_stats()
+    check("NSTD on Conv + Stats is checked too", len(started) == n + 1 and len(warned) == 2, (n, len(warned)))
+    app.v_nstd.set(False)
+    # Apply to Window: the check comes before the clip
+    app.nb.select(0); app.v_deriv.set(True)
+    _target, _start = app._window_clip_target, app._preview_tab
+    app._window_clip_target = lambda in_r: (os.path.join(DATA, "stripes_clip_01.tif"), 0, 0, 60, 60)
+    app._preview_tab = 0
+    app.v_preview.set(True); app._preview_tab = 0
+    app._apply_to_window(0)
+    check("Apply to Window: too big leaves no clip behind",
+          len(warned) == 3 and _prechecked_clips() == ["stripes_clip.tif"], (len(warned), _prechecked_clips()))
+    e60 = real(60, 60, 60)
+    FU.available_memory = lambda: e60["ram"] / 2 + 8 * 3600
+    app.v_preview.set(True); app._preview_tab = 0
+    app._apply_to_window(0)
+    check("... and one that fits on disk runs on the clip with the disk cache, checked once",
+          "stripes_clip_01.tif" in _prechecked_clips() and started[-1][0] == "_do_apply_fft"
+          and started[-1][1][1] == tempfile.gettempdir() and len(warned) == 3 and app._fft_prechecked is None,
+          (started[-1], len(warned)))
+    app._window_clip_target = _target
+    app.v_preview.set(False); app.v_deriv.set(False)
+finally:
+    FU.available_memory, G.messagebox.showwarning, app._run_in_thread = _free, _warn, _run
+    FU.fft_memory_estimate = real
+    app._status_note = ""
+app.v_deriv.set(True)
+_rep = app.v_replace.get()
+app._do_apply_fft(stripes, None); in_mem = band(os.path.join(DATA, "stripes_d1z.tif"))
+app.v_deriv.set(True)
+app._do_apply_fft(stripes, DATA); on_disk = band(os.path.join(DATA, "stripes_d1z.tif"))
+check("the disk cache gives the same result", np.allclose(in_mem, on_disk, atol=1e-6, equal_nan=True))
+app.update()
 
 passed = sum(1 for _, ok in results if ok)
 print(f"\n{passed}/{len(results)} ARC checks passed", flush=True)

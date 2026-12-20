@@ -6,8 +6,8 @@ SGTool.pyt  –  ArcGIS Pro Python Toolbox
 Full-feature geophysical processing toolbox mirroring the SGTool QGIS plugin.
 
 Toolsets (categories) follow the QGIS dock's tabs and groups:
-  • FFT Filters, Gradient Filters, Edge Detectors   (FFT Filters+ tab)
-  • Convolution + Statistics, Domain Detection, Landform   (Conv + Stats tab)
+  • FFT Filters, Gradient Filters   (FFT Filters+ tab)
+  • Convolution + Statistics, Edge Detectors, Domain Detection, Landform   (Conv + Stats tab)
   • Multiband   (Multiband tab)
   • Petrophysics, Grid + Wavelets, Utils
 """
@@ -34,7 +34,7 @@ from calcs.sgt_cancel import OperationCancelled
 from arcgis_utils import (
     raster_to_numpy, numpy_to_raster, run_raster_tool, make_processor, NODATA,
     write_provenance, step_record, write_mrvbf_outputs, MRVBF_DEFAULTS,
-    grid_points_to_file,
+    grid_points_to_file, fft_memory_plan, disk_cache_shortage,
 )
 
 
@@ -70,9 +70,6 @@ class Toolbox:
             TotalHorizontalGradient,
             TiltAngle,
             AnalyticSignal,
-            # ---- Edge Detectors ----
-            NSTDFilter,
-            NAVEdge,
             # ---- Convolution + Statistics ----
             MeanFilter,
             MedianFilter,
@@ -80,6 +77,10 @@ class Toolbox:
             DirectionalConvFilter,
             SunShading,
             SpatialStatistics,
+            # ---- Edge Detectors ----
+            NSTDFilter,
+            NAVEdge,
+            FormLines,
             # ---- Domain Detection ----
             SNNFilter,
             KuwaharaFilter,
@@ -174,6 +175,7 @@ class _RasterTool:
                 settings = {}
             self._prov_source = settings.pop("in_raster", None)
             self._prov_settings = settings
+            self._messages = messages
             try:
                 return _original(self, parameters, messages)
             except OperationCancelled:
@@ -206,13 +208,41 @@ class _RasterTool:
                          getattr(self, "label", type(self).__name__),
                          getattr(self, "_prov_settings", {}))
 
-    def _proc(self, cx, cy, buf):
-        return make_processor(cx, cy, buf)
+    uses_fft = True  # False: a tool with a buffer that does no Fourier transform
 
-    @staticmethod
-    def _buffer(value, arr):
+    def _proc(self, cx, cy, buf):
+        """The GeophysicalProcessor for a grid. For an FFT tool (one that called _buffer) this
+        first compares the memory it needs with what is free: if it does not fit, the large
+        arrays are kept on disk, and if even that would not do the tool stops with an error."""
+        proc = make_processor(cx, cy, buf)
+        proc.cancel_check = _check_cancel
+        shape = getattr(self, "_fft_shape", None)
+        if not (shape and self.uses_fft):
+            return proc
+        name = os.path.basename(str(getattr(self, "_prov_source", None) or "the grid"))
+        plan, text = fft_memory_plan(name, *shape, buf)
+        if plan == "too_big":
+            raise arcpy.ExecuteError(text)
+        if plan == "disk":
+            import tempfile
+
+            folder = tempfile.gettempdir()
+            why = disk_cache_shortage(folder, *shape, buf)
+            if why and arcpy.env.scratchFolder:
+                folder = arcpy.env.scratchFolder
+                why = disk_cache_shortage(folder, *shape, buf)
+            if why:
+                raise arcpy.ExecuteError(
+                    f"Not enough free memory for this filter, and not enough disk space. {why} "
+                    "Set the Scratch Workspace environment to a folder on a drive with more space.")
+            proc.disk_cache = folder
+            self._messages.addWarningMessage(f"{text[0].upper()}{text[1:]}: {folder}")
+        return proc
+
+    def _buffer(self, value, arr):
         """FFT buffer in pixels, as QGIS chooses it: the smaller grid side, capped
         at the value given (0 or blank: 5000)."""
+        self._fft_shape = arr.shape  # for the memory check in _proc
         cap = int(value) if value else 0
         return min(*arr.shape, cap if cap > 0 else 5000)
 
@@ -746,7 +776,7 @@ class RemoveIGRF(_RasterTool):
                                      "model), so it has no IGRF to remove")
         hdr = raster_header_info(in_r)
         gt, cols, rows, wkt = north_up_frame(in_r)
-        crs = (hdr or {}).get("authid") or wkt
+        crs = (hdr or {}).get("authid") or (hdr or {}).get("wkt") or wkt
         if not crs:
             raise arcpy.ExecuteError("The grid needs a coordinate system")
         arr, nodata, ll_x, ll_y, cx, cy, sr = self._read(in_r)
@@ -933,6 +963,8 @@ class RemoveRegional(_RasterTool):
     label       = "Remove Regional Trend"
     description = ("Fit a 1st- or 2nd-order polynomial surface to the valid cells "
                    "by least squares and subtract it.")
+
+    uses_fft    = False  # a least-squares surface
 
     def getParameterInfo(self):
         in_r  = self._param("in_raster",  "Input Raster")
@@ -1207,6 +1239,85 @@ class NAVEdge(_RasterTool):
         result = nav_edge(arr, n, cof, callback=_check_cancel)
         self._write(result, out_r, ll_x, ll_y, cx, cy, sr, nodata)
         messages.addMessage(f"NAV-Edge (window={n}, anisotropy scale={cof:g}) complete → {out_r}")
+
+
+class FormLines(_RasterTool):
+    category    = "Edge Detectors"
+    label       = "Form Lines"
+    description = ("Trace the layering in a grid as smooth polylines, along its crests or (phase "
+                   "method) its crests and troughs, and save them as a shapefile with the strike, "
+                   "straightness and confidence of each line.")
+
+    def getParameterInfo(self):
+        import arcgis_formlines as FL
+
+        method = self._param("method", "Method", "GPString", default=FL.METHODS[0])
+        method.filter.type = "ValueList"
+        method.filter.list = list(FL.METHODS)
+        params = [self._param("in_raster", "Input Raster"),
+                  self._out("out_shapefile", "Output Form Lines", "DEShapeFile"),
+                  method,
+                  self._param(*FL.MIN_LENGTH[:2], "GPDouble", default=FL.MIN_LENGTH[2])]
+        for prefix, category, settings in (("crest_", FL.METHODS[0], FL.CREST_SETTINGS),
+                                           ("phase_", FL.METHODS[1], FL.PHASE_SETTINGS)):
+            for name, label, default, _help in settings:
+                p = self._param(prefix + name, label, "GPDouble", required=False, default=default)
+                p.category = category
+                params.append(p)
+        keep = self._param("phase_keep_gated", "Keep gated lines", "GPBoolean", required=False,
+                           default=False)
+        keep.category = FL.METHODS[1]
+        return params + [keep]
+
+    def updateParameters(self, parameters):
+        import arcgis_formlines as FL
+
+        phase = parameters[2].valueAsText == FL.METHODS[1]
+        for p in parameters[4:]:  # the other method's settings are greyed out
+            p.enabled = p.name.startswith("phase_") == phase
+
+    def _settings(self, parameters):
+        """(phase method?, settings); a blank setting takes its default."""
+        import arcgis_formlines as FL
+
+        phase = parameters[2].valueAsText == FL.METHODS[1]
+        values = {p.name: p.value for p in parameters}
+        settings = {}
+        for name, _label, default, _help in (FL.PHASE_SETTINGS if phase else FL.CREST_SETTINGS):
+            value = values[("phase_" if phase else "crest_") + name]
+            settings[name] = float(default if value is None else value)
+        value = values[FL.MIN_LENGTH[0]]
+        settings[FL.MIN_LENGTH[0]] = float(FL.MIN_LENGTH[2] if value is None else value)
+        if phase:
+            settings["keep_gated"] = bool(values["phase_keep_gated"])
+        return phase, settings
+
+    def updateMessages(self, parameters):
+        import arcgis_formlines as FL
+
+        try:
+            FL.check_settings(self._settings(parameters)[1])
+        except ValueError as e:
+            parameters[2].setErrorMessage(str(e))
+
+    def execute(self, parameters, messages):
+        import arcgis_formlines as FL
+
+        in_r  = _describe_path(parameters[0].valueAsText)
+        out   = parameters[1].valueAsText
+        phase, settings = self._settings(parameters)
+        try:
+            path, crests, troughs = FL.run(in_r, phase, settings, out, callback=_check_cancel)
+        except ValueError as e:
+            raise arcpy.ExecuteError(str(e))
+        if path is None:
+            raise arcpy.ExecuteError("No form lines found: try lower Seed / Stop or Noise gate values")
+        from arcgis_utils import raster_header_info
+        if (raster_header_info(in_r) or {}).get("geographic"):
+            messages.addWarningMessage("The raster is in geographic coordinates, so the lengths are in "
+                                       "degrees: reproject it for lengths in metres.")
+        found = f"{crests} crest and {troughs} trough lines" if phase else f"{crests} form lines"
+        messages.addMessage(f"{found} → {out}")
 
 
 class AnalyticSignal(_RasterTool):
@@ -1964,11 +2075,11 @@ class BSDWorms(_RasterTool):
         proc = self._proc(cx, cy, 10)
 
         from arcgis_utils import worms_reference
-        layer, epsg = worms_reference(in_r)  # extent and EPSG code, as a QGIS layer gives
+        layer, crs = worms_reference(in_r)  # extent and coordinate system, as a QGIS layer gives
 
         os.makedirs(out_d, exist_ok=True)
         proc.bsdwormer(arr, layer, in_r,
-                       levels, base, delta, shp, epsg, callback=_check_cancel,
+                       levels, base, delta, shp, crs, callback=_check_cancel,
                        out_dir=out_d)
         messages.addMessage(f"BSD Worms ({levels} levels) complete → {out_d}")
 

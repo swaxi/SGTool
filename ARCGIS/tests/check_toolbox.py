@@ -316,5 +316,48 @@ check("... and no anomaly warning for a TMI grid", not any("already has the IGRF
 m = run(mod.RemoveIGRF, {"in_raster": src, "out_raster": os.path.join(DATA, "t_RMI.tif"), "year": 2020.5})
 check("... but a warning for an anomaly grid", any("already has the IGRF" in l for l in m.lines), m.lines)
 
+# Form Lines: both methods, and the settings of the other one greyed out
+from osgeo import ogr
+check("FormLines is in the Edge Detectors toolset",
+      mod.FormLines.category == "Edge Detectors" and mod.FormLines in tb.tools)
+yy_, xx_ = np.mgrid[0:120, 0:120]
+str_ = os.path.join(DATA, "stripes.tif")
+ds = gdal.GetDriverByName("GTiff").CreateCopy(str_, gdal.Open(src))
+ds.GetRasterBand(1).WriteArray(np.cos(2 * np.pi * (xx_ + 0.3 * yy_) / 10.0).astype("float32")); ds = None
+for method_, polarity_ in (("Crest following", False), ("Phase (crests + troughs)", True)):
+    shp_ = os.path.join(DATA, f"lines_{int(polarity_)}.shp")
+    m = run(mod.FormLines, {"in_raster": str_, "out_shapefile": shp_, "method": method_, "phase_wavelength": 10.0})
+    ds = ogr.Open(shp_)
+    n_ = ds.GetLayer().GetFeatureCount() if ds else 0
+    has_ = ds is not None and ds.GetLayer().FindFieldIndex("polarity", 1) >= 0
+    ds = None
+    check(f"the Form Lines tool writes a shapefile ({method_})", n_ >= 5 and has_ == polarity_, (n_, m.lines))
+
+# the memory check: a disk cache with a warning, or a clear error
+import arcpy
+import calcs.fftutil as FU
+_free, _est = FU.available_memory, FU.fft_memory_estimate
+e_ = _est(120, 120, 120)
+a_out = os.path.join(DATA, "thg_mem.tif"); b_out = os.path.join(DATA, "thg_disk.tif")
+m = run(mod.TotalHorizontalGradient, {"in_raster": src, "out_raster": a_out})
+FU.fft_memory_estimate = lambda *a: dict(_est(*a), disk_ram=_est(*a)["ram"] / 4)
+FU.available_memory = lambda: e_["ram"] / 2 + 8 * 14400
+try:
+    m = run(mod.TotalHorizontalGradient, {"in_raster": src, "out_raster": b_out})
+    check("short of memory: the tool uses a disk cache, says so, and gives the same result",
+          any("disk cache" in line for line in m.lines) and np.allclose(
+              gdal.Open(a_out).ReadAsArray(), gdal.Open(b_out).ReadAsArray(), atol=1e-5), m.lines)
+    FU.available_memory = lambda: 1000
+    try:
+        run(mod.TotalHorizontalGradient, {"in_raster": src, "out_raster": os.path.join(DATA, "no.tif")}); why = ""
+    except arcpy.ExecuteError as e:
+        why = str(e)
+    check("too big even for that: an error, and nothing written",
+          "even with a disk cache" in why and not os.path.exists(os.path.join(DATA, "no.tif")), why)
+    m = run(mod.RemoveRegional, {"in_raster": src, "out_raster": os.path.join(DATA, "rr.tif")})
+    check("a tool that does no FFT is not stopped", os.path.exists(os.path.join(DATA, "rr.tif")))
+finally:
+    FU.available_memory, FU.fft_memory_estimate = _free, _est
+
 print(f"\n{sum(1 for _, ok in results if ok)}/{len(results)} PYT checks passed", flush=True)
 os._exit(0 if all(ok for _, ok in results) else 1)

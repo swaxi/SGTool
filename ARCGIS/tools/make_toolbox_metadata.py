@@ -22,6 +22,9 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARCGIS = os.path.dirname(HERE)
 PYT = os.path.join(ARCGIS, "SGTool.pyt")
+sys.path.insert(0, ARCGIS)
+
+import arcgis_formlines as FL  # noqa: E402 - its settings' help is the tool's too
 
 TOOLBOX_SUMMARY = (
     "Structural Geophysics Tool (SGTool) for ArcGIS Pro: potential-field grid processing "
@@ -326,6 +329,28 @@ TOOLS = {
                 "anisotropy_scale": "Anisotropy scale (cof): 1 is isotropic; larger values smooth along "
                                     "strike and sharpen across it, separating close parallel sources "
                                     "(the paper uses 1, 2 and 5)."}),
+    "FormLines": dict(
+        summary="Form lines: traces the layering in a grid as smooth polylines and saves them as a "
+                "shapefile, a first draft of the layering, foliation and fold traces for an "
+                "interpretation.",
+        usage=["Crest following starts on strong crests and follows each along the local trend. Phase "
+               "(crests + troughs) traces crest and trough lines from one local-phase image, so they "
+               "never cross; it suits continuous, beaded or fading layering.",
+               "Best on the tilt angle of magnetic data reduced to the pole; its first vertical "
+               "derivative or a NAV-Edge grid also work (set Local gain to compensate for strong "
+               "layers). Seed and Stop are ranks within the grid, so they need no re-tuning "
+               "between grids.",
+               "Each line has its length, strike, straightness, coherence and gap fraction. The "
+               "lengths are in map units, so use a projected coordinate system.",
+               "The settings of the method not chosen are greyed out."],
+        params=dict(
+            {"out_shapefile": "Output polyline shapefile.",
+             "method": "Crest following, or Phase (crests + troughs).",
+             "phase_keep_gated": "Keep the lines the noise gate would drop, flagged 'below gate'."},
+            **{prefix + name: " ".join(text.split())
+               for prefix, settings in (("", (FL.MIN_LENGTH,)), ("crest_", FL.CREST_SETTINGS),
+                                        ("phase_", FL.PHASE_SETTINGS))
+               for name, _label, _default, text in settings})),
     "KuwaharaFilter": dict(
         summary="Kuwahara filter: an edge-preserving smoother. The window is split into four "
                 "overlapping quadrants that share the centre cell, and the cell takes the mean of the "
@@ -499,7 +524,7 @@ TOOLS = {
                "appears at (Jacobsen 1987).",
                "Writes <grid>_worms.csv (points with the level as z) and the padded grid to the output "
                "folder, and optionally <grid>_worms.shp: 3D polylines (PolylineZ) with the level as Z.",
-               "The grid needs a coordinate system with an EPSG code."],
+               "The grid needs a coordinate system."],
         params={
             "out_dir": "Folder for the worms CSV, the padded grid and the optional shapefile.",
             "num_levels": "Number of continuation levels.",

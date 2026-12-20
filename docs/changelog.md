@@ -13,6 +13,11 @@ The changelog is also in `metadata.txt`, which QGIS shows in the Plugin Manager.
       * [New Feature] ER Mapper grids with a projection such as NUTM29 / WGS84 (read by QGIS without an EPSG code) get the EPSG equivalent (EPSG:32629) when loaded or selected in SGTool, with a message; a UTM zone on a datum EPSG has no code for (NUTM29 / ADINDAN) gets a custom CRS (Clarke 1880, towgs84 -118,-14,218). The .ers file is unchanged and processed grids get the CRS
       * [Bug Fix] Grids with a CRS that has no EPSG code (a custom CRS) can now be processed: outputs, worms and the IGRF calculations use its definition instead of failing
       * [New Feature] FFT filters: the memory a run needs is checked before it starts; if the grid and its buffer need more than is free, a disk cache is used (slower, but uses much less memory), with a message; if even that would not fit, a message says so and nothing is run
+      * [New Feature] ArcGIS Pro (GUI and toolbox): Form Lines (both methods), and the memory check of the FFT filters with its disk cache
+      * [New Feature] ArcGIS Pro GUI: Clip to Polygon clips the input grid to the polygons in a file
+      * [New Feature] ArcGIS Pro: ER Mapper projections (NUTM29, MGA55 ...) are identified as in QGIS
+      * [Bug Fix] ArcGIS Pro: worms and Apply same steps work on grids whose coordinate system has no EPSG code
+      * [GUI Modification] ArcGIS Pro GUI: Edge Detectors moved to the Conv + Stats tab, as in QGIS
 
 ## 0.4.10
       * [Bug Fix] BSD worms failed with a ValueError since the 0.4.9 code reorganisation (also pysgtool's worm_points); worms are again identical to 0.4.8

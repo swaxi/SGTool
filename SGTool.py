@@ -6212,6 +6212,7 @@ class SGTool:
         "procDirClean", "procRTP_E", "procDerivative", "procTiltAngle",
         "procAnalyticSignal", "procContinuation", "procBandPass", "procFreqCut",
         "procvInt", "procTHG", "procAppSus", "procAppDens",
+        "procNSTD",
     ))
     # folder of the disk cache for the next run's Fourier filters, None: in memory
     _fft_disk_cache = None

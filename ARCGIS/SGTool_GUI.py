@@ -40,7 +40,10 @@ from arcgis_utils import (suggest_bspline_settings, raster_to_numpy, numpy_to_ra
                           grid_info_text, plugin_version, step_suffix,
                           write_mrvbf_outputs, MRVBF_DEFAULTS,
                           list_point_fields, read_points_ogr, grid_points_to_file,
-                          map_view_to_cells, read_attributes_ogr, read_polygon_categories)
+                          map_view_to_cells, read_attributes_ogr, read_polygon_categories,
+                          fft_memory_plan, disk_cache_shortage, unused_clip_path,
+                          clip_grid_to_polygon)
+import arcgis_formlines
 from calcs.sgt_cancel import OperationCancelled
 from sgt_preview_window import PreviewWindow, block_mean
 from calcs.sgt_metadata import (read_sgt_metadata, format_sgt_metadata_text,
@@ -338,7 +341,9 @@ REFERENCE_BY_BUTTON = {
     "Save as XML": "SGTool Metadata (provenance)",
     "Read metadata of input grid": "SGTool Metadata (provenance)",
     "Create Polygon": "Create Clipping Polygon",
-    "Clip to Window": "Clip to Window",
+    "Clip to Window": "Clip Current Layer",
+    "Clip to Polygon": "Clip Current Layer",
+    "Calculate Form Lines": "Form Lines",
     "Normalise Grids": "Normalise Grids",
     "Convert Grid": "Convert LUT to Grayscale",
     "Centroid IGRF": "RTE/P (reduction to the pole or equator)",
@@ -352,6 +357,7 @@ REFERENCE_EXTRA_BY_VARIABLE = {
     "v_app_sus_finite": "Apparent susceptibility",
     "v_hk_group": "Grouping similar categories",
     "v_ms_group": "Grouping similar categories",
+    "v_fl_keep": "Form Lines",
     "v_replace": "Output names",
 }
 # the controls found on every tab (outside the sections), by text / variable
@@ -507,6 +513,9 @@ class SGToolApp(tk.Tk):
         self.v_replace.trace_add("write", lambda *_: _save_setting(
             "replace_existing", bool(self.v_replace.get())))
         self._active_token   = None                # cancel token of the running job
+        self._status_note    = ""                  # added to the status while a job runs
+        # Apply to Window's answer from _check_fft_memory, for the Apply it then starts
+        self._fft_prechecked = None
         self._apply_theme()
         self._build_top_bar()
         self.v_input.trace_add("write", lambda *_: self._update_grid_info())
@@ -843,10 +852,10 @@ class SGToolApp(tk.Tk):
     # 4 Petrophys, 5 Utils, 6 Help
     PREVIEW_FILTERS = {
         0: ("v_rtp", "v_remigrf", "v_vint", "v_cont", "v_dirclean", "v_regrem", "v_bp", "v_hlp", "v_agc",
-            "v_deriv", "v_thg", "v_ta", "v_as_", "v_nstd", "v_nav", "v_euler"),
+            "v_deriv", "v_thg", "v_ta", "v_as_", "v_euler"),
         1: ("v_mean", "v_med", "v_gauss", "v_dconv", "v_sun", "v_snn", "v_kuw",
             "v_ss_min", "v_ss_max", "v_ss_var", "v_ss_std", "v_ss_skew", "v_ss_kurt",
-            "v_ss_aniso", "v_ss_chain", "v_ss_stream", "v_mrvbf"),
+            "v_ss_aniso", "v_ss_chain", "v_ss_stream", "v_nstd", "v_nav", "v_mrvbf"),
         2: ("v_efimov", "v_kd", "v_ud", "v_terngrad", "v_logratio", "v_pca", "v_ica"),
         4: ("v_app_sus", "v_app_dens"),  # Petrophys tab: at most one ticked
         5: ("v_thresh_en",),  # Utils tab: Threshold to NaN
@@ -1625,7 +1634,7 @@ class SGToolApp(tk.Tk):
         self._cancel_btn.pack(side="right", padx=4, pady=1)
 
     def _status(self, msg):
-        self.v_status.set(msg)
+        self.v_status.set(f"{msg}  –  {self._status_note}" if self._status_note else msg)
         self.update_idletasks()
 
     # ======================================================================
@@ -1871,40 +1880,6 @@ class SGToolApp(tk.Tk):
             "Analytic Signal (AS)\nCombines horizontal and vertical derivatives to highlight\n"
             "anomaly edges and amplitude variations, independent of direction").pack(side="left")
 
-        # ---- Edge Detectors ----
-        ed = section(p, "Edge Detectors")
-        ed.pack(fill="x", padx=8, pady=4)
-        r13 = tk.Frame(ed, bg=BG); r13.pack(fill="x", padx=4, pady=2)
-        self.v_nstd, self.v_nstd_win = tk.BooleanVar(), tk.StringVar(value="5")
-        self._setup_odd_trace(self.v_nstd_win)
-        tip(check(r13, "Normalised Standard Deviation (NSTD)", self.v_nstd),
-            "Normalised Standard Deviation (Cooper & Cowan 2008)\n"
-            "NSTD = s(dz) / (s(dx) + s(dy) + s(dz)), s = standard deviation of each\n"
-            "derivative in a moving window. Edges are maxima; balances strong and\n"
-            "weak anomalies. Use on gravity or RTP magnetic grids.").pack(side="left")
-        lbl(r13, "Window (px, odd):").pack(side="left", padx=(8, 0))
-        tip(entry(r13, self.v_nstd_win, 4, chk_var=self.v_nstd),
-            "Window size in cells (odd)").pack(side="left", padx=2)
-
-        r14 = tk.Frame(ed, bg=BG); r14.pack(fill="x", padx=4, pady=2)
-        self.v_nav, self.v_nav_win = tk.BooleanVar(), tk.StringVar(value="7")
-        self.v_nav_cof = tk.StringVar(value="2")
-        self._setup_odd_trace(self.v_nav_win)
-        tip(check(r14, "NAV-Edge", self.v_nav),
-            "NAV-Edge, normalised anisotropy variance (Zhang et al. 2014, Geophysics\n"
-            "79(3) J43-J53). Dimensionless; positive over sources, negative outside;\n"
-            "edges are the ZERO CROSSINGS. Uses no higher derivatives, so it is\n"
-            "robust to noise. Use on gravity or RTP magnetic grids.").pack(side="left")
-        lbl(r14, "Window (px, odd):").pack(side="left", padx=(8, 0))
-        tip(entry(r14, self.v_nav_win, 4, chk_var=self.v_nav),
-            "Window size M in cells (odd). 3 for clean data, larger for noisy data\n"
-            "(Gaussian sigma = (M-1)/6)").pack(side="left", padx=2)
-        lbl(r14, "Aniso scale:").pack(side="left", padx=(8, 0))
-        tip(entry(r14, self.v_nav_cof, 4, chk_var=self.v_nav),
-            "Anisotropy scale (cof): 1 = isotropic; larger values smooth along strike\n"
-            "and sharpen across it, separating close parallel sources (paper used 1, 2, 5)"
-            ).pack(side="left", padx=2)
-
         # ---- Euler Deconvolution ----
         eu = section(p, "Euler Deconvolution")
         eu.pack(fill="x", padx=8, pady=4)
@@ -1995,34 +1970,6 @@ class SGToolApp(tk.Tk):
         tip(check(rs, "relief", self.v_sun_relief),
             "Uses Grass-like shading algorithm for softer shading").pack(side="left", padx=(8,0))
 
-        # ---- Domain Detection (edge-preserving smoothers) ----
-        dd = section(p, "Domain Detection")
-        dd.pack(fill="x", padx=8, pady=4)
-        self.v_snn, self.v_snn_win = tk.BooleanVar(), tk.StringVar(value="3")
-        self.v_kuw, self.v_kuw_win = tk.BooleanVar(), tk.StringVar(value="5")
-        for var, win, text, help_text in (
-                (self.v_snn, self.v_snn_win, "Symmetric Nearest Neighbour (SNN)",
-                 "Symmetric Nearest Neighbour smoother: of each pair of cells symmetric\n"
-                 "about the centre, keep the one closer to the centre value, and average.\n"
-                 "Removes spikes and line noise without widening narrow dykes."),
-                (self.v_kuw, self.v_kuw_win, "Kuwahara",
-                 "Kuwahara edge-preserving smoother: four overlapping quadrants of the\n"
-                 "window; each cell takes the mean of the quadrant with least variance.\n"
-                 "Flattens noise inside domains while keeping steps sharp.")):
-            self._setup_odd_trace(win)
-            r = tk.Frame(dd, bg=BG); r.pack(fill="x", padx=4, pady=2)
-            tip(check(r, text, var), help_text).pack(side="left")
-            lbl(r, "Window (px, odd):").pack(side="left", padx=(8, 0))
-            tip(entry(r, win, 4, chk_var=var), "Window size in cells (odd)").pack(side="left", padx=2)
-        # on the Kuwahara row (the last): the generalized filter; ticking it ticks
-        # Kuwahara (and so redraws a preview of it)
-        self.v_kuw_gen = tk.BooleanVar(value=False)
-        tip(check(r, "generalized", self.v_kuw_gen, command=lambda: self.v_kuw.set(True)),
-            "Generalized Kuwahara (Papari et al. 2007): a circular, Gaussian-weighted\n"
-            "window of 8 overlapping sectors, whose means are blended by how uniform\n"
-            "each sector is. Keeps steps sharp like the classic filter, without its\n"
-            "square patches in large windows (slower).").pack(side="left", padx=(10, 0))
-
         ss = section(p, "Spatial Statistics")
         ss.pack(fill="x", padx=8, pady=4)
 
@@ -2054,6 +2001,69 @@ class SGToolApp(tk.Tk):
             tip(check(ra if i < 3 else rb, txt, v), _ss_tips[txt]).pack(side="left", padx=(0,10))
 
         self._tab_conv_anisotropy(ss)
+
+        # ---- Edge Detectors ----
+        ed = section(p, "Edge Detectors")
+        ed.pack(fill="x", padx=8, pady=4)
+        r13 = tk.Frame(ed, bg=BG); r13.pack(fill="x", padx=4, pady=2)
+        self.v_nstd, self.v_nstd_win = tk.BooleanVar(), tk.StringVar(value="5")
+        self._setup_odd_trace(self.v_nstd_win)
+        tip(check(r13, "Normalised Standard Deviation (NSTD)", self.v_nstd),
+            "Normalised Standard Deviation (Cooper & Cowan 2008)\n"
+            "NSTD = s(dz) / (s(dx) + s(dy) + s(dz)), s = standard deviation of each\n"
+            "derivative in a moving window. Edges are maxima; balances strong and\n"
+            "weak anomalies. Use on gravity or RTP magnetic grids.").pack(side="left")
+        lbl(r13, "Window (px, odd):").pack(side="left", padx=(8, 0))
+        tip(entry(r13, self.v_nstd_win, 4, chk_var=self.v_nstd),
+            "Window size in cells (odd)").pack(side="left", padx=2)
+
+        r14 = tk.Frame(ed, bg=BG); r14.pack(fill="x", padx=4, pady=2)
+        self.v_nav, self.v_nav_win = tk.BooleanVar(), tk.StringVar(value="7")
+        self.v_nav_cof = tk.StringVar(value="2")
+        self._setup_odd_trace(self.v_nav_win)
+        tip(check(r14, "NAV-Edge", self.v_nav),
+            "NAV-Edge, normalised anisotropy variance (Zhang et al. 2014, Geophysics\n"
+            "79(3) J43-J53). Dimensionless; positive over sources, negative outside;\n"
+            "edges are the ZERO CROSSINGS. Uses no higher derivatives, so it is\n"
+            "robust to noise. Use on gravity or RTP magnetic grids.").pack(side="left")
+        lbl(r14, "Window (px, odd):").pack(side="left", padx=(8, 0))
+        tip(entry(r14, self.v_nav_win, 4, chk_var=self.v_nav),
+            "Window size M in cells (odd). 3 for clean data, larger for noisy data\n"
+            "(Gaussian sigma = (M-1)/6)").pack(side="left", padx=2)
+        lbl(r14, "Aniso scale:").pack(side="left", padx=(8, 0))
+        tip(entry(r14, self.v_nav_cof, 4, chk_var=self.v_nav),
+            "Anisotropy scale (cof): 1 = isotropic; larger values smooth along strike\n"
+            "and sharpen across it, separating close parallel sources (paper used 1, 2, 5)"
+            ).pack(side="left", padx=2)
+        self._tab_conv_form_lines(ed)
+
+        # ---- Domain Detection (edge-preserving smoothers) ----
+        dd = section(p, "Domain Detection")
+        dd.pack(fill="x", padx=8, pady=4)
+        self.v_snn, self.v_snn_win = tk.BooleanVar(), tk.StringVar(value="3")
+        self.v_kuw, self.v_kuw_win = tk.BooleanVar(), tk.StringVar(value="5")
+        for var, win, text, help_text in (
+                (self.v_snn, self.v_snn_win, "Symmetric Nearest Neighbour (SNN)",
+                 "Symmetric Nearest Neighbour smoother: of each pair of cells symmetric\n"
+                 "about the centre, keep the one closer to the centre value, and average.\n"
+                 "Removes spikes and line noise without widening narrow dykes."),
+                (self.v_kuw, self.v_kuw_win, "Kuwahara",
+                 "Kuwahara edge-preserving smoother: four overlapping quadrants of the\n"
+                 "window; each cell takes the mean of the quadrant with least variance.\n"
+                 "Flattens noise inside domains while keeping steps sharp.")):
+            self._setup_odd_trace(win)
+            r = tk.Frame(dd, bg=BG); r.pack(fill="x", padx=4, pady=2)
+            tip(check(r, text, var), help_text).pack(side="left")
+            lbl(r, "Window (px, odd):").pack(side="left", padx=(8, 0))
+            tip(entry(r, win, 4, chk_var=var), "Window size in cells (odd)").pack(side="left", padx=2)
+        # on the Kuwahara row (the last): the generalized filter; ticking it ticks
+        # Kuwahara (and so redraws a preview of it)
+        self.v_kuw_gen = tk.BooleanVar(value=False)
+        tip(check(r, "generalized", self.v_kuw_gen, command=lambda: self.v_kuw.set(True)),
+            "Generalized Kuwahara (Papari et al. 2007): a circular, Gaussian-weighted\n"
+            "window of 8 overlapping sectors, whose means are blended by how uniform\n"
+            "each sector is. Keeps steps sharp like the classic filter, without its\n"
+            "square patches in large windows (slower).").pack(side="left", padx=(10, 0))
 
         # ---- Landform: MRVBF / MRRTF / slope (needs a projected DEM, cell size in metres) ----
         lf = section(p, "Landform")
@@ -2093,6 +2103,110 @@ class SGToolApp(tk.Tk):
             "settings (zoom and pan to see detail). Only one filter can be ticked while\n"
             "previewing. Apply Preview then saves the previewed filter at full resolution").pack(side="right", padx=10)
         self._update_apply_text()
+
+    def _tab_conv_form_lines(self, ed):
+        """Edge Detectors > Form lines: smooth polylines traced along the grid's crests
+        (arcgis_formlines.py); not a filter, so it has its own button."""
+        FL = arcgis_formlines
+        ttk.Separator(ed, orient="horizontal").pack(fill="x", padx=4, pady=(6, 2))
+        lbl(ed, "Form lines (smooth polylines along crests, saved as a shapefile)",
+            bold=True).pack(anchor="w", padx=4)
+        r = tk.Frame(ed, bg=BG); r.pack(fill="x", padx=4, pady=2)
+        lbl(r, "Method:").pack(side="left")
+        self.v_fl_method = tk.StringVar(value=FL.METHODS[0])
+        tip(combo(r, list(FL.METHODS), self.v_fl_method, w=24),
+            "Crest following: traces each crest along the local trend.\n"
+            "Phase (crests + troughs): crest and trough lines from one local-phase\n"
+            "image, so they never cross; suits continuous, beaded or fading layering.").pack(
+            side="left", padx=4)
+        lbl(r, FL.MIN_LENGTH[1] + ":").pack(side="left", padx=(8, 0))
+        self.v_fl_min_length = tk.StringVar(value=f"{FL.MIN_LENGTH[2]:g}")
+        tip(entry(r, self.v_fl_min_length, 5), FL.MIN_LENGTH[3]).pack(side="left", padx=2)
+
+        self._fl_vars, frames = {}, {}
+        for method, settings in zip(FL.METHODS, (FL.CREST_SETTINGS, FL.PHASE_SETTINGS)):
+            f = frames[method] = tk.Frame(ed, bg=BG)
+            f.grid_columnconfigure(6, weight=1)
+            self._fl_vars[method] = {}
+            for i, (name, label, default, help_text) in enumerate(settings):
+                var = self._fl_vars[method][name] = tk.StringVar(value=f"{default:g}")
+                row, col = divmod(i, 3)
+                lbl(f, label + ":").grid(row=row, column=2 * col, sticky="e", padx=(8, 2), pady=1)
+                tip(entry(f, var, 6), help_text).grid(row=row, column=2 * col + 1, sticky="w")
+        self.v_fl_keep = tk.BooleanVar(value=False)
+        tip(check(frames[FL.METHODS[1]], "Keep gated lines", self.v_fl_keep),
+            "Keep the lines the noise gate would drop, flagged 'below gate',\nto see what it drops").grid(
+            row=1, column=4, columnspan=2, sticky="w", padx=8)
+
+        bottom = tk.Frame(ed, bg=BG)
+        bottom.pack(fill="x", padx=4, pady=2)
+        tip(btn(bottom, "Calculate Form Lines", self._calc_form_lines, w=22),
+            "Trace smooth lines along the crests of the input grid (best: the tilt angle of\n"
+            "the RTP; its vertical derivative or NAV-Edge also work) and save them beside it as\n"
+            "<grid>_formlines.shp (crest following) or <grid>_phaseformlines.shp (phase).\n"
+            "Load SGTool Outputs adds them to the map").pack(side="left")
+
+        def show(*_):
+            for method, f in frames.items():
+                if method == self.v_fl_method.get():
+                    f.pack(fill="x", padx=4, pady=2, before=bottom)
+                else:
+                    f.pack_forget()
+
+        self.v_fl_method.trace_add("write", show)
+        show()
+
+    def _form_line_settings(self):
+        """(phase method?, settings) from the Form lines controls; ValueError if one is wrong."""
+        FL = arcgis_formlines
+        method = self.v_fl_method.get()
+        phase = method == FL.METHODS[1]
+        labels = {s[0]: s[1] for s in (FL.PHASE_SETTINGS if phase else FL.CREST_SETTINGS)}
+        labels[FL.MIN_LENGTH[0]] = FL.MIN_LENGTH[1]
+        settings = {}
+        for name, var in dict(self._fl_vars[method], min_length=self.v_fl_min_length).items():
+            try:
+                settings[name] = float(var.get())
+            except ValueError:
+                raise ValueError(f"Form lines: enter a number for {labels[name]}") from None
+        if phase:
+            settings["keep_gated"] = bool(self.v_fl_keep.get())
+        FL.check_settings(settings)
+        return phase, settings
+
+    def _calc_form_lines(self):
+        in_r = self._resolve_input()
+        if not in_r or not os.path.exists(in_r):
+            messagebox.showwarning("Missing", "Select an input raster.")
+            return
+        try:
+            phase, settings = self._form_line_settings()
+        except ValueError as e:
+            messagebox.showwarning("Form lines", str(e))
+            return
+        self._run_in_thread(self._do_form_lines, in_r, phase, settings)
+
+    def _do_form_lines(self, in_r, phase, settings):
+        self.after(0, lambda: self._status("Tracing form lines…"))
+        shown = [0]
+
+        def progress(fraction=None):
+            self._check_cancel()
+            percent = int(100 * (fraction or 0))
+            if percent >= shown[0] + 5:
+                shown[0] = percent
+                self.after(0, self._status, f"Tracing form lines… {percent}%")
+
+        path, crests, troughs = arcgis_formlines.run(in_r, phase, settings, callback=progress)
+        if path is None:
+            self.after(0, self._status,
+                       "No form lines found: try lower Seed / Stop or Noise gate values")
+            return
+        self._record_pending(path)
+        found = f"{crests} crest and {troughs} trough lines" if phase else f"{crests} form lines"
+        info = raster_header_info(in_r) or {}
+        note = " (in degrees: reproject the grid for lengths in metres)" if info.get("geographic") else ""
+        self.after(0, self._status, f"{found} → {os.path.basename(path)}{note}")
 
     # ======================================================================
     # TAB 3 – MULTIBAND: radiometric ratios, log-ratios, PCA / ICA
@@ -3099,14 +3213,16 @@ class SGToolApp(tk.Tk):
         except ValueError as e:
             messagebox.showwarning("Petrophysics", str(e))
             return
+        go, disk_cache = self._check_fft_memory(4, in_r)
+        if not go:
+            return
         self._end_preview_for_apply()
         self._status("Starting processing…")
-        self._run_in_thread(self._do_apply_petro, in_r)
+        self._run_in_thread(self._do_apply_petro, in_r, disk_cache)
 
-    def _do_apply_petro(self, in_r):
+    def _do_apply_petro(self, in_r, disk_cache=None):
         arr, nodata, ll_x, ll_y, cx, cy, sr = raster_to_numpy(in_r)
-        buf = min(int(self.v_buf.get() or 10), *arr.shape)
-        proc = make_processor(cx, cy, buf)
+        proc, buf = self._fft_processor(arr, cx, cy, disk_cache)
         base, ext = os.path.splitext(in_r)
         ext = ext or ".tif"
         written = []
@@ -3348,13 +3464,22 @@ class SGToolApp(tk.Tk):
         tip(btn(rb1, "Create Polygon", self._create_boundary, w=14),
             "Create grid outline polygon(s) layer\nResult is loaded into the active ArcGIS Pro map").pack(side="left")
 
-        cw = section(p, "Clip to Window")
+        cw = section(p, "Clip Current Layer")
         cw.pack(fill="x", padx=8, pady=4)
         rc1 = tk.Frame(cw, bg=BG); rc1.pack(fill="x", padx=4, pady=2)
         tip(btn(rc1, "Clip to Window", self._clip_to_window, w=16),
             "Clip the input grid to the area the ArcGIS Pro map is showing.\n"
             "Saved beside the original as <name>_clip.tif (or _clip_01, _clip_02 ...\n"
             "if that name is already used) and added to the layer list").pack(side="left")
+        rc2 = tk.Frame(cw, bg=BG); rc2.pack(fill="x", padx=4, pady=2)
+        tip(btn(rc2, "Clip to Polygon", self._clip_to_polygon, w=16),
+            "Clip the input grid to the polygons in this file (all of them), in any\n"
+            "coordinate system. Cells outside the polygons become no data. Saved as\n"
+            "<name>_clip.tif, as Clip to Window does").pack(side="left")
+        self.v_clip_polygon = tk.StringVar()
+        tip(entry(rc2, self.v_clip_polygon, 44), "Polygon file (shapefile, GeoPackage, GeoJSON ...)"
+            ).pack(side="left", padx=(8, 2))
+        btn(rc2, "Browse…", self._browse_clip_polygon, w=8).pack(side="left")
 
         ng = section(p, "Normalise Grids (Batch)")
         ng.pack(fill="x", padx=8, pady=4)
@@ -3543,6 +3668,7 @@ class SGToolApp(tk.Tk):
     def _job_finished(self, token):
         if self._active_token is token:
             self._active_token = None
+            self._status_note = ""
             self._cancel_btn.config(state="disabled")
 
     def _cancel_job(self):
@@ -3553,6 +3679,7 @@ class SGToolApp(tk.Tk):
             self._active_token.set()
             self._active_token = None
             self._cancel_btn.config(state="disabled")
+            self._status_note = ""
             self._status("Cancelled.")
 
     def _check_cancel(self):
@@ -3576,16 +3703,81 @@ class SGToolApp(tk.Tk):
         if not in_r:
             messagebox.showwarning("No Input", "Select an input raster.")
             return
+        go, disk_cache = self._check_fft_memory(0, in_r)
+        if not go:
+            return
         self._end_preview_for_apply()
         self._status("Starting processing…")
-        self._run_in_thread(self._do_apply_fft, in_r)
+        self._run_in_thread(self._do_apply_fft, in_r, disk_cache)
 
-    def _do_apply_fft(self, in_r):
-        arr, nodata, ll_x, ll_y, cx, cy, sr = raster_to_numpy(in_r)
-        max_buf = int(self.v_buf.get() or 10)
-        rows, cols = arr.shape
-        buf  = min(max_buf, rows, cols)
+    # the filters that work on the padded grid's Fourier transform, for the memory check
+    FFT_FILTERS = {
+        0: ("v_rtp", "v_vint", "v_cont", "v_dirclean", "v_bp", "v_hlp", "v_deriv", "v_thg",
+            "v_ta", "v_as_"),
+        1: ("v_nstd",),
+        4: ("v_app_sus", "v_app_dens"),
+    }
+
+    def _fft_buffer(self, rows, cols):
+        """The padding each side of a rows x cols grid: its smaller dimension, up to the
+        FFT Buffer setting."""
+        return min(int(self.v_buf.get() or 10), rows, cols)
+
+    def _fft_processor(self, arr, cx, cy, disk_cache=None):
+        """(GeophysicalProcessor, buffer) for a grid. disk_cache: the folder to keep its large
+        arrays in, if they do not fit in memory."""
+        buf = self._fft_buffer(*arr.shape)
         proc = make_processor(cx, cy, buf)
+        proc.disk_cache = disk_cache
+        proc.cancel_check = self._check_cancel
+        return proc, buf
+
+    def _check_fft_memory(self, tab, in_r, size=None):
+        """Main thread, before the filters ticked on a tab run on in_r (or on a part of it of
+        size (rows, cols)): (go ahead, folder of the disk cache or None). If they need more
+        memory than is free they use the disk cache, which the status bar says; if even that
+        would not fit, a message says so and they must not run."""
+        self._status_note = ""
+        if self._fft_prechecked is not None:  # Apply to Window checked before it clipped
+            (go, disk_cache), self._fft_prechecked = self._fft_prechecked, None
+            return go, disk_cache
+        ticked = [name for name in self.FFT_FILTERS.get(tab, ()) if self._filter_var(name).get()
+                  and not (name == "v_rtp" and self.v_rtp_type.get() == "Diff. RTP")
+                  and not (name == "v_cont" and self.v_cont_dir.get() == "variable")]
+        if not ticked:
+            return True, None
+        if size is None:
+            info = raster_header_info(in_r)
+            if info is None:
+                return True, None  # the job will say why it cannot be read
+            size = info["height"], info["width"]
+        try:
+            buf = self._fft_buffer(*size)
+        except ValueError:
+            return True, None  # a half-typed buffer: likewise
+        plan, text = fft_memory_plan(os.path.basename(in_r), *size, buf)
+        if plan == "memory":
+            return True, None
+        if plan == "too_big":
+            messagebox.showwarning("SGTool: not enough memory", text)
+            return False, None
+        folder = tempfile.gettempdir()
+        while True:  # the temporary folder, or one the user picks if it is short of space
+            why = disk_cache_shortage(folder, *size, buf)
+            if not why:
+                break
+            messagebox.showwarning("SGTool: not enough disk space",
+                                   why + " Choose another folder for it.")
+            folder = filedialog.askdirectory(title="Folder for the FFT disk cache",
+                                             initialdir=folder)
+            if not folder:
+                return False, None
+        self._status_note = text
+        return True, folder
+
+    def _do_apply_fft(self, in_r, disk_cache=None):
+        arr, nodata, ll_x, ll_y, cx, cy, sr = raster_to_numpy(in_r)
+        proc, buf = self._fft_processor(arr, cx, cy, disk_cache)
         base, ext = os.path.splitext(in_r)
         if not ext:
             ext = ".tif"
@@ -3963,23 +4155,6 @@ class SGToolApp(tk.Tk):
             _save(proc.analytic_signal(arr, buffer_size=buf), "as",
                   step_record("analytic_signal"))
 
-        if self.v_nstd.get():
-            self._check_cancel()
-            self.after(0, lambda: self._status("NSTD…"))
-            from calcs.EdgeFilters import nstd
-            n = self._ensure_odd(self.v_nstd_win.get() or 5)
-            fx, fy, fz = proc.compute_derivatives(arr, "xyz", buffer_size=buf)
-            _save(nstd(fx, fy, fz, n), "nstd", step_record("nstd", WINDOW=n))
-
-        if self.v_nav.get():
-            self._check_cancel()
-            self.after(0, lambda: self._status("NAV-Edge…"))
-            from calcs.EdgeFilters import nav_edge
-            n = self._ensure_odd(self.v_nav_win.get() or 7)
-            cof = max(1.0, float(self.v_nav_cof.get() or 2))
-            _save(nav_edge(arr, n, cof, callback=lambda fraction=None: self._check_cancel()),
-                  "nav", step_record("nav_edge", WINDOW=n, ANISOTROPY_SCALE=cof))
-
     @staticmethod
     def _regional_input(proc, arr):
         """(data, mask) for remove_gradient / remove_2o_gradient, prepared as the
@@ -3992,7 +4167,7 @@ class SGToolApp(tk.Tk):
         for v in (self.v_rtp, self.v_vint, self.v_cont, self.v_dirclean,
                   self.v_regrem, self.v_bp, self.v_hlp, self.v_agc,
                   self.v_deriv, self.v_thg, self.v_ta, self.v_as_,
-                  self.v_nstd, self.v_nav, self.v_euler):
+                  self.v_euler):
             v.set(False)
 
     # ======================================================================
@@ -4005,10 +4180,13 @@ class SGToolApp(tk.Tk):
         if not in_r:
             messagebox.showwarning("No Input", "Select an input raster.")
             return
+        go, disk_cache = self._check_fft_memory(1, in_r)
+        if not go:
+            return
         self._end_preview_for_apply()
-        self._run_in_thread(self._do_apply_conv_stats, in_r)
+        self._run_in_thread(self._do_apply_conv_stats, in_r, disk_cache)
 
-    def _do_apply_conv_stats(self, in_r):
+    def _do_apply_conv_stats(self, in_r, disk_cache=None):
         arr, nodata, ll_x, ll_y, cx, cy, sr = raster_to_numpy(in_r)
         from calcs.ConvolutionFilter import ConvolutionFilter
         from calcs.SpatialStats      import SpatialStats
@@ -4028,13 +4206,16 @@ class SGToolApp(tk.Tk):
             count[0] += 1
             self.after(0, self._on_output_written, out_r)
 
-        self._conv_steps(in_r, arr, nodata, ll_x, ll_y, cx, cy, sr, base, ext, count, _save)
+        self._conv_steps(in_r, arr, nodata, ll_x, ll_y, cx, cy, sr, base, ext, count, _save,
+                         disk_cache)
 
         self.after(0, lambda: self._status(f"Done — {count[0]} output(s) written."))
         self.after(0, self._uncheck_conv)
 
-    def _conv_steps(self, in_r, arr, nodata, ll_x, ll_y, cx, cy, sr, base, ext, count, _save):
-        """The ticked Conv + Stats operations; each result goes to _save(result, suffix, step)."""
+    def _conv_steps(self, in_r, arr, nodata, ll_x, ll_y, cx, cy, sr, base, ext, count, _save,
+                    disk_cache=None):
+        """The ticked Conv + Stats operations; each result goes to _save(result, suffix, step).
+        disk_cache: see _fft_processor (NSTD uses Fourier derivatives)."""
         from calcs.ConvolutionFilter import ConvolutionFilter
         from calcs.SpatialStats      import SpatialStats
         if self.v_mean.get():
@@ -4097,6 +4278,24 @@ class SGToolApp(tk.Tk):
             _save(kuwahara(arr, n, callback=lambda fraction=None: self._check_cancel(),
                            generalized=gen), "kuw",
                   step_record("kuwahara", WINDOW=n, GENERALIZED=gen))
+
+        if self.v_nstd.get():
+            self._check_cancel()
+            self.after(0, lambda: self._status("NSTD…"))
+            from calcs.EdgeFilters import nstd
+            n = self._ensure_odd(self.v_nstd_win.get() or 5)
+            proc, buf = self._fft_processor(arr, cx, cy, disk_cache)
+            fx, fy, fz = proc.compute_derivatives(arr, "xyz", buffer_size=buf)
+            _save(nstd(fx, fy, fz, n), "nstd", step_record("nstd", WINDOW=n))
+
+        if self.v_nav.get():
+            self._check_cancel()
+            self.after(0, lambda: self._status("NAV-Edge…"))
+            from calcs.EdgeFilters import nav_edge
+            n = self._ensure_odd(self.v_nav_win.get() or 7)
+            cof = max(1.0, float(self.v_nav_cof.get() or 2))
+            _save(nav_edge(arr, n, cof, callback=lambda fraction=None: self._check_cancel()),
+                  "nav", step_record("nav_edge", WINDOW=n, ANISOTROPY_SCALE=cof))
 
         win = self._ensure_odd(self.v_ss_win.get() or 5)
         for v_chk, stat, sfx in [
@@ -4187,7 +4386,7 @@ class SGToolApp(tk.Tk):
                   self.v_ss_min, self.v_ss_max, self.v_ss_var, self.v_ss_std,
                   self.v_ss_skew, self.v_ss_kurt,
                   self.v_ss_aniso, self.v_ss_chain, self.v_ss_stream,
-                  self.v_mrvbf, self.v_snn, self.v_kuw):
+                  self.v_mrvbf, self.v_snn, self.v_kuw, self.v_nstd, self.v_nav):
             v.set(False)
 
     def _do_euler(self, arr, nodata, ll_x, ll_y, cx, cy, in_r):
@@ -4398,13 +4597,13 @@ class SGToolApp(tk.Tk):
         from arcgis_utils import worms_reference
         arr, nodata, ll_x, ll_y, cx, cy, sr = raster_to_numpy(in_r)
         proc = make_processor(cx, cy, 10)
-        layer, epsg = worms_reference(in_r)  # extent and EPSG code, as a QGIS layer gives
+        layer, crs = worms_reference(in_r)  # extent and coordinate system, as a QGIS layer gives
         os.makedirs(out_d, exist_ok=True)
         proc.bsdwormer(arr, layer, in_r,
                        int(self.v_worm_levels.get() or 10),
                        float(self.v_worm_base.get() or 1000.0),
                        float(self.v_worm_inc.get()  or 1000.0),
-                       bool(self.v_worm_shp.get()), epsg,
+                       bool(self.v_worm_shp.get()), crs,
                        callback=lambda fraction=None: self._check_cancel(),
                        out_dir=out_d)
         self.after(0, lambda: self._status(f"BSD Worms done → {out_d}"))
@@ -4476,6 +4675,11 @@ class SGToolApp(tk.Tk):
         target = self._window_clip_target(in_r)
         if target is None:
             return  # the reason has been shown
+        # check the memory first, so that a filter too big to run leaves no clip behind
+        _out, x0, y0, x1, y1 = target
+        checked = self._check_fft_memory(tab, in_r, (y1 - y0, x1 - x0))
+        if not checked[0]:
+            return
         try:
             # a GDAL copy of a window of the grid: quick, so done here rather than
             # as a job, and the Apply below then runs on the finished clip
@@ -4486,7 +4690,13 @@ class SGToolApp(tk.Tk):
         self.v_input.set(target[0])  # the clip is now the input grid
         apply = {0: self._apply_fft, 1: self._apply_conv_stats, 2: self._apply_multi,
                  4: self._apply_petro, 5: self._apply_threshold}[tab]
-        apply()
+        note, self._fft_prechecked = self._status_note, checked
+        try:
+            apply()
+        finally:
+            self._fft_prechecked = None
+        if self._active_token is not None:
+            self._status_note = note
 
     def _window_clip_target(self, in_r):
         """(output path, x0, y0, x1, y1) for clipping in_r to the ArcGIS Pro map view,
@@ -4508,14 +4718,37 @@ class SGToolApp(tk.Tk):
             return None
         x0, y0 = int(np.floor(cells[0])), int(np.floor(cells[1]))
         x1, y1 = int(np.ceil(cells[2])), int(np.ceil(cells[3]))
-        # never overwrite an earlier clip: _clip, then _clip_01, _clip_02 ...
-        base, n = os.path.splitext(in_r)[0], 0
-        while True:
-            out_r = base + ("_clip" if n == 0 else f"_clip_{n:02d}") + ".tif"
-            if not os.path.exists(out_r):
-                break
-            n += 1
-        return out_r, x0, y0, x1, y1
+        return unused_clip_path(in_r), x0, y0, x1, y1
+
+    def _browse_clip_polygon(self):
+        path = filedialog.askopenfilename(filetypes=self.VECTOR_FILES)
+        if path:
+            self.v_clip_polygon.set(path)
+
+    def _clip_to_polygon(self):
+        in_r, polygon = self._resolve_input(), self.v_clip_polygon.get().strip()
+        if not in_r or not os.path.exists(in_r):
+            messagebox.showwarning("Missing", "Select an input raster.")
+            return
+        if not os.path.exists(polygon):
+            messagebox.showwarning("Missing", "Choose a polygon file to clip to.")
+            return
+        self._run_in_thread(self._do_clip_to_polygon, in_r, polygon)
+
+    def _do_clip_to_polygon(self, in_r, polygon):
+        self.after(0, lambda: self._status("Clipping to polygon…"))
+        out_r = unused_clip_path(in_r)
+        try:
+            clip_grid_to_polygon(in_r, polygon, out_r)
+        except ValueError as e:
+            why = str(e)
+            self.after(0, lambda: (messagebox.showwarning("Clip to Polygon", why),
+                                   self._status("Not clipped.")))
+            return
+        write_provenance(out_r, in_r, "Clip to polygon",
+                         {"polygon layer": os.path.splitext(os.path.basename(polygon))[0]})
+        self._record_pending(out_r)
+        self.after(0, self._on_output_written, out_r)
 
     def _do_clip_to_window(self, in_r, out_r, x0, y0, x1, y1):
         from osgeo import gdal
@@ -4775,8 +5008,8 @@ class SGToolApp(tk.Tk):
     def _igrf_crs(self, in_r):
         """The input grid's CRS for the IGRF: its EPSG code, else its WKT."""
         hdr = raster_header_info(in_r)
-        if hdr and hdr.get("authid"):
-            return hdr["authid"]
+        if hdr and (hdr["authid"] or hdr["wkt"]):
+            return hdr["authid"] or hdr["wkt"]
         from calcs.Radiometrics import north_up_frame
         return north_up_frame(in_r)[3] or None
 
@@ -5016,6 +5249,7 @@ class ReplayWindow(tk.Toplevel):
         if info is None:
             messagebox.showerror("Apply steps", f"Could not read {target}", parent=self)
             return
+        info["authid"] = info["authid"] or info["wkt"]  # a coordinate system without a code
         try:
             when = __import__("datetime").date.fromisoformat(self.v_date.get().strip())
         except ValueError:

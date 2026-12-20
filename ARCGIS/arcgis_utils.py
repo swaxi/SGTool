@@ -32,11 +32,33 @@ NODATA = -9999.0
 # ---------------------------------------------------------------------------
 # Raster read
 # ---------------------------------------------------------------------------
+def _ermapper_crs(path):
+    """(EPSG code or None, WKT) to use for a grid with an ER Mapper projection
+    (NUTM29, MGA55 ...), which ArcGIS Pro and GDAL read without an EPSG code;
+    None for any other grid (see calcs/ermapper_crs.py)."""
+    try:
+        from osgeo import gdal
+        from calcs.ermapper_crs import identify
+
+        path = str(path).split("|")[0]
+        ds = gdal.Open(path, gdal.GA_ReadOnly)
+        if ds is None:
+            return None
+        wkt = ds.GetProjection()
+        ds = None
+        found = identify(path, wkt)
+        return found[:2] if found else None
+    except Exception:
+        logging.getLogger(__name__).debug("ER Mapper projection not identified", exc_info=True)
+        return None
+
+
 def raster_to_numpy(raster_path):
     """
     Read a single-band raster.
     Returns (array2d, nodata, ll_x, ll_y, cell_x, cell_y, spatial_ref)
         spatial_ref  – arcpy.SpatialReference when arcpy available, else WKT str
+                       (always WKT for an ER Mapper projection; see _ermapper_crs)
         array2d      – float64 with NaN replacing nodata
     """
     raster_path = str(raster_path)
@@ -52,6 +74,10 @@ def raster_to_numpy(raster_path):
         ll_x   = desc.extent.XMin
         ll_y   = desc.extent.YMin
         sr     = desc.spatialReference
+        if sr is None or not sr.factoryCode:
+            known = _ermapper_crs(desc.catalogPath)
+            if known is not None:
+                sr = known[1]
         arr    = arcpy.RasterToNumPyArray(raster_path, nodata_to_value=np.nan).astype(np.float64)
         # Some rasters return int; nodata may already be filled – ensure NaN
         arr[arr == nodata] = np.nan
@@ -77,6 +103,9 @@ def raster_to_numpy(raster_path):
     ll_y = gt[3] + gt[5] * ds.RasterYSize
     wkt  = ds.GetProjection()
     ds   = None
+    known = _ermapper_crs(raster_path)
+    if known is not None:
+        wkt = known[1]
     return arr, float(nodata), ll_x, ll_y, cx, cy, wkt
 
 
@@ -268,8 +297,8 @@ def raster_header_info(path):
     """Size, cell size, extent and CRS of a raster, from its header only.
 
     Returns a dict (width, height, cell_x, cell_y, extent=(xmin, ymin, xmax, ymax),
-    authid e.g. 'EPSG:28350' or '', crs_name, geographic) or None if the raster
-    cannot be read."""
+    authid e.g. 'EPSG:28350' or '', crs_name, geographic, wkt) or None if the
+    raster cannot be read."""
     try:
         from osgeo import gdal, osr
 
@@ -283,6 +312,9 @@ def raster_header_info(path):
         x0, x1 = gt[0], gt[0] + gt[1] * width
         y0, y1 = gt[3], gt[3] + gt[5] * height
         authid, name, geographic = "", "", False
+        known = _ermapper_crs(path)
+        if known is not None:
+            wkt = known[1]
         if wkt:
             srs = osr.SpatialReference()
             srs.ImportFromWkt(wkt)
@@ -310,25 +342,74 @@ def raster_header_info(path):
             "cell_x": abs(gt[1]), "cell_y": abs(gt[5]),
             "extent": (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)),
             "authid": authid, "crs_name": name, "geographic": geographic,
+            "wkt": wkt or "",
         }
     except Exception:
         return None
 
 
 def worms_reference(raster_path):
-    """(layer, epsg) for GeophysicalProcessor.bsdwormer: a LayerShim with the
-    raster's extent and EPSG code (it georeferences the padded grid) and the
-    EPSG number (for the worms shapefile)."""
+    """(layer, crs) for GeophysicalProcessor.bsdwormer: a LayerShim with the
+    raster's extent and coordinate system (it georeferences the padded grid) and
+    the coordinate system of the worms shapefile: the EPSG number, or WKT if the
+    grid's has no EPSG code."""
     from calcs.layer_shim import LayerShim
 
     info = raster_header_info(raster_path)
-    if not info or not info["authid"]:
-        raise ValueError(
-            "Worms needs a grid whose coordinate system has an EPSG code: "
-            f"none found for {raster_path}"
-        )
-    shim = LayerShim(info["extent"], info["authid"], info["geographic"])
-    return shim, int(info["authid"].split(":")[1])
+    if not info or not (info["authid"] or info["wkt"]):
+        raise ValueError(f"Worms needs a grid with a coordinate system: none found for {raster_path}")
+    shim = LayerShim(info["extent"], info["authid"] or info["wkt"], info["geographic"])
+    return shim, int(info["authid"].split(":")[1]) if info["authid"] else info["wkt"]
+
+
+# ---------------------------------------------------------------------------
+# Memory check for the FFT filters (as _check_fft_memory in the QGIS plugin)
+# ---------------------------------------------------------------------------
+def fft_memory_plan(name, rows, cols, buffer, results=1):
+    """How to run FFT filters on a rows x cols grid with the memory that is free:
+    (plan, text), where plan is
+      "memory"   in memory, as usual (text is "")
+      "disk"     with a disk cache, which is slower (text says so)
+      "too_big"  not at all: it would not fit even with a disk cache (text says why)
+    results: how many result grids are held at once. name: the grid, for the text."""
+    from calcs.fftutil import available_memory, fft_memory_estimate
+
+    free = available_memory()
+    if free is None:  # not known on this system: just run
+        return "memory", ""
+    est = fft_memory_estimate(rows, cols, buffer)
+    kept = 8 * rows * cols * results
+    need, need_disk = est["ram"] + kept, est["disk_ram"] + kept
+    if need <= free:
+        return "memory", ""
+
+    def gb(n):
+        return f"{n / 2**30:.1f} GB"
+
+    if need_disk > free:
+        n0, n1 = est["padded"]
+        return "too_big", (
+            f"The FFT filters on {name} were not run: they need about {gb(need_disk)} of memory "
+            f"even with a disk cache, and only {gb(free)} is free.\n\n"
+            f"The grid is {rows} x {cols} cells, padded to {n0} x {n1} for the FFT by a buffer of "
+            f"{buffer} cells each side.\n\n"
+            "Close other programs, reduce the FFT buffer, or clip the grid to a smaller area, "
+            "then try again.")
+    return "disk", (f"using a disk cache, which is slower ({gb(need)} of memory needed, "
+                    f"{gb(free)} free)")
+
+
+def disk_cache_shortage(folder, rows, cols, buffer):
+    """Why the FFT disk cache does not fit in a folder, or "" if it does."""
+    import shutil
+
+    from calcs.fftutil import fft_memory_estimate
+
+    disk, free = fft_memory_estimate(rows, cols, buffer)["disk"], shutil.disk_usage(folder).free
+    if free >= 1.1 * disk:
+        return ""
+    return (f"The disk cache needs about {disk / 2**30:.1f} GB, but {folder} has only "
+            f"{free / 2**30:.1f} GB free.")
 
 
 def grid_info_text(info):
@@ -673,6 +754,9 @@ def map_view_to_cells(view, raster_path, clip=True):
         return None
     gt, width, height, wkt = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize, ds.GetProjection()
     ds = None
+    known = _ermapper_crs(raster_path)
+    if known is not None:
+        wkt = known[1]
     xmin, ymin, xmax, ymax = (float(v) for v in view["extent"])
     corners = [(xmin, ymin), (xmin, ymax), (xmax, ymin), (xmax, ymax)]
 
@@ -705,3 +789,125 @@ def map_view_to_cells(view, raster_path, clip=True):
     if not clip:
         return (min(cols), min(rows), max(cols), max(rows))
     return (x0, y0, x1, y1)
+
+
+# ---------------------------------------------------------------------------
+# Clip to a polygon file (as Clip Current Layer in the QGIS plugin)
+# ---------------------------------------------------------------------------
+def unused_clip_path(grid_path):
+    """<grid>_clip.tif, then _clip_01, _clip_02 ...: never an earlier clip."""
+    base, n = os.path.splitext(str(grid_path))[0], 0
+    while True:
+        path = base + ("_clip" if n == 0 else f"_clip_{n:02d}") + ".tif"
+        if not os.path.exists(path):
+            return path
+        n += 1
+
+
+def _snapped_window(gt, nx, ny, box):
+    """(xmin, ymin, xmax, ymax) of the part of an unrotated nx x ny grid inside box, widened to
+    the grid's own cell edges, or None if they do not overlap."""
+    import math
+
+    dx, dy = abs(gt[1]), abs(gt[5])
+    xs, ys = (gt[0], gt[0] + gt[1] * nx), (gt[3], gt[3] + gt[5] * ny)
+    x0, x1 = max(box[0], min(xs)), min(box[2], max(xs))
+    y0, y1 = max(box[1], min(ys)), min(box[3], max(ys))
+    if x0 >= x1 or y0 >= y1:
+        return None
+
+    def snap(v, origin, step, rnd):
+        # a polygon edge lying on a cell edge must not take in the next cell
+        return origin + rnd((v - origin) / step + (1e-9 if rnd is math.floor else -1e-9)) * step
+
+    return (snap(x0, gt[0], dx, math.floor), snap(y0, gt[3], dy, math.floor),
+            snap(x1, gt[0], dx, math.ceil), snap(y1, gt[3], dy, math.ceil))
+
+
+def clip_grid_to_polygon(grid_path, polygon_path, out_path):
+    """Clip a grid (all bands) to every polygon of a vector file, cut on the grid's own cell
+    edges to the polygons' extent; cells outside them become no data (-9999 for a floating-point
+    grid that has no no-data value). Raises ValueError if that is not possible."""
+    import tempfile
+
+    from osgeo import gdal, ogr, osr
+
+    source = gdal.Open(str(grid_path).split("|")[0])
+    if source is None:
+        raise ValueError(f"Cannot open {grid_path}")
+    info = raster_header_info(grid_path) or {}
+    wkt = info.get("wkt") or source.GetProjection()
+    vector = ogr.Open(str(polygon_path))
+    layer = vector.GetLayer(0) if vector is not None else None
+    if layer is None:
+        raise ValueError(f"Cannot open {polygon_path}")
+
+    to_grid = None
+    src_srs = layer.GetSpatialRef()
+    if src_srs is not None and wkt:
+        src, dst = src_srs.Clone(), osr.SpatialReference()
+        dst.ImportFromWkt(wkt)
+        for ref in (src, dst):
+            ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        if not src.IsSame(dst):
+            to_grid = osr.CoordinateTransformation(src, dst)
+    shapes = []
+    for feature in layer:
+        geom = feature.GetGeometryRef()
+        if geom is None or ogr.GT_Flatten(geom.GetGeometryType()) not in (
+                ogr.wkbPolygon, ogr.wkbMultiPolygon):
+            continue
+        geom = geom.Clone()
+        geom.FlattenTo2D()
+        if to_grid is not None and geom.Transform(to_grid) != 0:
+            raise ValueError("The polygons could not be converted to the grid's coordinate system")
+        if not geom.IsValid():
+            geom = geom.Buffer(0)  # GDAL refuses a polygon that crosses itself
+        if geom is not None and not geom.IsEmpty():
+            shapes.append(geom)
+    layer = vector = None
+    if not shapes:
+        raise ValueError(f"No polygons in {os.path.basename(str(polygon_path))}")
+    envelopes = [g.GetEnvelope() for g in shapes]  # (xmin, xmax, ymin, ymax)
+    box = (min(e[0] for e in envelopes), min(e[2] for e in envelopes),
+           max(e[1] for e in envelopes), max(e[3] for e in envelopes))
+
+    gt = source.GetGeoTransform()
+    bounds = None  # a rotated grid: crop to the polygons, without snapping
+    if not (gt[2] or gt[4]):
+        bounds = _snapped_window(gt, source.RasterXSize, source.RasterYSize, box)
+        if bounds is None:
+            raise ValueError("The polygons do not overlap the grid")
+    band = source.GetRasterBand(1)
+    nodata = None
+    if band.GetNoDataValue() is None and band.DataType in (gdal.GDT_Float32, gdal.GDT_Float64):
+        nodata = NODATA
+    with tempfile.TemporaryDirectory() as tmp:
+        # the polygons, already in the grid's coordinates, as a file GDAL can read as a cutline
+        cutline = os.path.join(tmp, "mask.shp")
+        srs = osr.SpatialReference()
+        if wkt:
+            srs.ImportFromWkt(wkt)
+        ds = ogr.GetDriverByName("ESRI Shapefile").CreateDataSource(cutline)
+        out = ds.CreateLayer("mask", srs if wkt else None, ogr.wkbPolygon)
+        for geom in shapes:
+            feature = ogr.Feature(out.GetLayerDefn())
+            feature.SetGeometry(geom)
+            out.CreateFeature(feature)
+        feature = out = ds = None
+        used = gdal.GetUseExceptions()
+        gdal.UseExceptions()
+        try:
+            # the cutline is in the grid's own coordinates: both are given the same
+            # coordinate system, so that nothing is transformed
+            result = gdal.Warp(out_path, source, options=gdal.WarpOptions(
+                format="GTiff", cutlineDSName=cutline, cropToCutline=bounds is None,
+                srcSRS=wkt or None, dstSRS=wkt or None, outputBounds=bounds,
+                xRes=abs(gt[1]), yRes=abs(gt[5]), dstNodata=nodata, multithread=True,
+                creationOptions=["COMPRESS=LZW"]))
+        except RuntimeError as e:
+            raise ValueError(f"GDAL could not clip the grid: {e}") from None
+        finally:
+            if not used:
+                gdal.DontUseExceptions()
+        result = source = None  # closes and writes the file
